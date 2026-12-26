@@ -4,12 +4,6 @@
 //! the same cmsg buffer as `SCM_RIGHTS`, so one `recvmsg` returns descriptors
 //! and credentials together.
 //!
-//! Not to be confused with `SO_PEERCRED`, a `getsockopt` that answers "who
-//! connected" once for the whole connection. `SCM_CREDENTIALS` is per message
-//! and needs `SO_PASSCRED` on the receiver. Most code that wants to identify a
-//! peer wants `SO_PEERCRED`; reach for this when each message needs its own
-//! attribution, such as a socket several processes write to.
-//!
 //! BSD `SCM_CREDS` is deliberately absent. It is sent implicitly rather than
 //! attached, and modelling it as the same variant would describe semantics
 //! that platform does not have.
@@ -19,6 +13,12 @@ use std::mem;
 use std::os::fd::{AsFd, AsRawFd};
 
 /// Credentials of the process that sent a message. Linux and Android only.
+///
+/// To learn who is on the other end of a connection, you probably want the
+/// `SO_PEERCRED` socket option instead, which tokio has as `UnixStream::peer_cred`.
+/// It answers once for the whole connection, and on a socketpair it names the process
+/// that created the pair. Use these when each message needs its own sender, such as
+/// on a socket that several processes write to.
 ///
 /// The kernel validates these on send. An unprivileged sender may only claim
 /// its own pid and its real, effective or saved uid and gid; anything else
@@ -113,6 +113,9 @@ impl ScmCredentials {
 
 /// Turn `SO_PASSCRED` on or off for a socket. Linux and Android only.
 ///
+/// This gives you the sender of each message. To identify the peer once per
+/// connection, use `SO_PEERCRED` instead, see [`ScmCredentials`].
+///
 /// A free function rather than an extension-trait method on purpose. std has an
 /// unstable inherent `UnixStream::set_passcred`, and a trait method of the same
 /// name collides with it: today that is an `unstable_name_collisions` warning,
@@ -126,6 +129,10 @@ impl ScmCredentials {
 /// connect or before handing it the socket. Once on, the kernel attaches the
 /// sender's credentials to every message whether or not the sender asked, so
 /// this is usually all a receiver needs. A closed peer has none.
+///
+/// Don't change this while another thread or process may be receiving on the socket.
+/// Linux can then report pid 0 and uid 0 for a message from any user, so don't trust
+/// the uid when the pid is 0.
 ///
 /// ```
 /// use std::io::IoSliceMut;

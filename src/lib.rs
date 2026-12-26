@@ -132,8 +132,10 @@ pub struct RecvResult {
     pub bytes_read: usize,
     /// `true` if `MSG_CTRUNC` was set on the underlying `recvmsg`.
     pub truncated: bool,
-    /// `true` if `MSG_TRUNC` was set: the datagram payload did not fit the
-    /// iov buffers and was truncated. Stream sockets never set this.
+    /// `true` if `MSG_TRUNC` was set: the datagram or seqpacket payload did not
+    /// fit the iov buffers. The rest is lost, unless you were only peeking. Stream
+    /// sockets never set this, and neither does a FreeBSD seqpacket socket, see
+    /// [`seqpacket`].
     pub data_truncated: bool,
 }
 
@@ -250,9 +252,11 @@ fn recv_into_ancillary(
     }
     // Linux attaches blank credentials to the end of a stream. Nobody sent them,
     // and their uid is whatever host root maps to here, so it can pass for root or
-    // another real user. An empty message on another socket type is a real one.
+    // another real user. An empty message on another socket type is a real one, and
+    // so is one with descriptors, which a receive with no room for bytes can return.
     if result.bytes_read == 0
         && received.iter().any(|m| m.is_credentials_without_pid())
+        && received.iter().all(|m| m.fds().is_empty())
         && cmsg::is_stream(fd)
     {
         received.retain(|m| !m.is_credentials_without_pid());

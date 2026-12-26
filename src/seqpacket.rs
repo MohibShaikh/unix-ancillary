@@ -11,8 +11,10 @@
 //!   next receive.
 //! - A non-blocking [`send_fds`] can accept only part of a message when the socket is
 //!   nearly full, where Linux returns `WouldBlock`. If it returns less than
-//!   `data.len()`, finish with `send_fds(sock, &data[n..], NO_FDS)` before sending
-//!   anything else, or the next message joins this one.
+//!   `data.len()`, call `send_fds(sock, &data[sent..], NO_FDS)` until all of it is
+//!   sent, adding each count to `sent` and waiting on `WouldBlock`. Send nothing else
+//!   first, or the next message joins this one. In rare cases `WouldBlock` follows a
+//!   delivery of the descriptors, so a retry may send them twice.
 //! - It keeps messages apart only if the sender marks them with `MSG_EOR`.
 //!   [`send_fds`] does, but a peer that isn't using this crate, or
 //!   [`cmsg_sendmsg`](crate::cmsg_sendmsg), may not.

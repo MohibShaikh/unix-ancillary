@@ -28,12 +28,14 @@ pub const NO_FDS: &[BorrowedFd<'static>] = &[];
 ///
 /// The descriptors go out with the first bytes. What to do depends on the error:
 ///
-/// - **`WouldBlock`**, from a non-blocking socket or a write timeout. If
+/// - **`WouldBlock`**, from a non-blocking socket or a write timeout. The tokio
+///   methods wait instead, so they never return it. If
 ///   [`bytes_sent`] is 0, nothing was sent, so retry the same call. Otherwise the
 ///   descriptors went too, so finish without them:
 ///   `send_fds_all(&data[sent..], NO_FDS)`. That can fail partway as well, so keep
 ///   adding its `bytes_sent` to `sent`. Don't finish with `write_all`, which
-///   doesn't say how far it got.
+///   doesn't say how far it got. On FreeBSD, 0 bytes can in rare cases follow a
+///   delivery of the descriptors, so a retry may send them twice.
 /// - **`BrokenPipe` or `ConnectionReset`.** The peer closed, so the connection is
 ///   finished. It may have received the descriptors first. macOS and the BSDs can
 ///   report 0 bytes even then, so don't rely on the count to decide whether to send
