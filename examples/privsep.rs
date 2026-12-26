@@ -12,7 +12,6 @@
 //! process on the other end of the socket (fork/exec).
 
 use std::net::TcpListener;
-use std::os::unix::io::OwnedFd;
 use std::os::unix::net::UnixStream;
 
 use unix_ancillary::UnixStreamExt;
@@ -26,13 +25,13 @@ fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     println!("[privileged] bound {addr}, handing the listening socket to worker");
-    priv_side.send_fds(b"listener", &[&listener])?;
+    priv_side.send_fds_all(b"listener", &[&listener])?;
     drop(listener); // privileged side is done with it
 
     // --- worker side: receive the listener fd and serve from it ---
-    let recv = worker_side.recv_fds::<1>()?;
-    assert_eq!(&recv.data[..], b"listener");
-    let fd: OwnedFd = recv.fds.into_iter().next().unwrap();
+    let mut buf = [0u8; 64];
+    let (n, [fd]) = worker_side.recv_fds_array(&mut buf)?;
+    assert_eq!(&buf[..n], b"listener");
     let worker_listener = TcpListener::from(fd);
     println!(
         "[worker] received the listening socket, now serving on {} \

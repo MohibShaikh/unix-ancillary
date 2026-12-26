@@ -4,15 +4,17 @@ Pass open files and sockets between processes over Unix sockets, on stable Rust.
 
 [![Crates.io](https://img.shields.io/crates/v/unix-ancillary.svg)](https://crates.io/crates/unix-ancillary)
 [![Documentation](https://docs.rs/unix-ancillary/badge.svg)](https://docs.rs/unix-ancillary)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/MohibShaikh/unix-ancillary/blob/main/LICENSE)
 
-You send anything that is `AsFd` and receive `OwnedFd`, which closes on drop.
+You send anything that is `AsFd` and receive `OwnedFd`, which closes on drop. To
+send different types together, use `&[file.as_fd(), socket.as_fd()]` with
+`std::os::fd::AsFd`.
 It works on std sockets, on Tokio sockets with the `tokio` feature, and on
 `SOCK_SEQPACKET` sockets. The only default dependency is `libc`.
 
 ```toml
 [dependencies]
-unix-ancillary = "0.6"
+unix-ancillary = "0.7"
 ```
 
 ```rust
@@ -23,40 +25,58 @@ let (tx, rx) = UnixStream::pair().unwrap();
 let file = std::fs::File::open("/dev/null").unwrap();
 tx.send_fds_all(b"F", &[&file]).unwrap();
 
-let mut marker = [0u8; 1];
-let (n, fds) = rx.recv_fds_exact_into::<1>(&mut marker).unwrap();
-assert_eq!((n, &marker), (1, b"F"));
-let received = std::fs::File::from(fds.into_iter().next().unwrap());
+let mut buf = [0u8; 64];
+let (n, [received]) = rx.recv_fds_array(&mut buf).unwrap();
+assert_eq!(&buf[..n], b"F");
+let received = std::fs::File::from(received);
 ```
 
-For two real processes, run `cargo run --example multiprocess`. For Tokio,
-import `AsyncUnixStreamExt` and add `.await`.
+With `features = ["tokio"]` it is the same on a `tokio::net::UnixStream`:
+
+```rust,ignore
+use unix_ancillary::AsyncUnixStreamExt;
+
+tx.send_fds_all(b"F", &[&file]).await?;
+let (n, [received]) = rx.recv_fds_array(&mut buf).await?;
+```
+
+The [examples](https://github.com/MohibShaikh/unix-ancillary/tree/main/examples)
+include two real processes (`multiprocess`) and framed messages on a stream
+(`framed`).
 
 ## Which method
 
 | You want to | Use |
 |---|---|
-| Send descriptors and the whole payload on a stream | `send_fds_all` |
-| Make one `sendmsg` call and handle partial sends yourself | `send_fds` |
-| Receive exactly `N` descriptors or an error | `recv_fds_exact` |
-| Receive up to `N` and close any extras | `recv_fds` |
-| Reuse your own buffer | the `_into` variants |
-| Send or read credentials, or control the ancillary buffer | `cmsg_sendmsg`, `cmsg_recvmsg` |
+| Send on a stream | `send_fds_all` |
+| Send on a datagram or seqpacket socket | `send_fds` |
+| Receive exactly the descriptors you name | `recv_fds_array` |
+| Receive up to `N` descriptors, closing any extras | `recv_fds_into` |
+| Use credentials, several buffers or your own control buffer | `cmsg_sendmsg`, `cmsg_recvmsg` |
 
 ## Before you ship
 
 - **Streams have no message boundaries.** One receive can return part of a send,
-  or data from several. Add framing, or use a datagram or seqpacket socket.
-- **Don't retry a failed `send_fds_all`.** The descriptors may already have
-  arrived, and a retry sends them twice. Drop the connection instead.
-- **Handle `InvalidData`.** Receives return it when the kernel truncates a
-  message or the descriptor count is wrong. The crate closes every descriptor
-  it was given first.
+  or data from several. Add framing as in the `framed` example, or use a datagram or seqpacket socket.
+- **Don't send descriptors twice.** If `send_fds_all` fails, its error says how
+  many bytes were sent. If that isn't 0, the descriptors arrived too, so send only
+  the remaining bytes, with `NO_FDS`. If you cancel the async version, you can't
+  tell, so drop the connection.
+- **Lock a shared stream.** `send_fds_all` can make several sends, so two threads
+  using one socket can mix their bytes.
+- **Expect disconnects.** When the peer closes a stream, `recv_fds_array` returns
+  `UnexpectedEof`, or `ConnectionReset` if the peer left your data unread. A
+  truncated message or a wrong count is `InvalidData`, and you should then drop
+  the connection, because some of its bytes are gone. The
+  [API docs](https://docs.rs/unix-ancillary) have a table for each socket type.
 - **macOS has a fork race.** The kernel can't set close-on-exec during the
   receive, so a `fork` and `exec` on another thread can inherit the descriptor.
   Hold one lock around both if that matters to you.
 - **Check what you receive.** This crate doesn't authenticate the peer or check
   what kind of file a descriptor refers to.
+
+Don't use versions before 0.6.0. Their low-level API has safety bugs, listed in
+the [changelog](https://github.com/MohibShaikh/unix-ancillary/blob/main/CHANGELOG.md).
 
 CI runs the tests on Linux and macOS. It only compiles for FreeBSD, Android and
 illumos.

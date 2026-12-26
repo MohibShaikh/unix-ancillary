@@ -5,8 +5,8 @@
 //! records it needs.
 //!
 //! This pays off when a large snapshot is read many times, a little at a time.
-//! Building one costs more than sending the bytes once, so for a single full
-//! read, write to the socket instead. To publish new data, build a new snapshot.
+//! Building one copies the data too, so for a single full read a socket is
+//! simpler. To publish new data, build a new snapshot.
 //!
 //! Run with: `cargo run --example sealed_snapshot` (Linux and Android only).
 //! Both ends run in one process here; the calls are the same across two.
@@ -22,7 +22,7 @@ mod demo {
     use unix_ancillary::UnixStreamExt;
 
     const RECORD: usize = 64;
-    /// No writes, no resizing, and no removing these seals.
+    /// No writes, no resizing, and no further seals. Seals can never be removed.
     const SEALS: libc::c_int =
         libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
 
@@ -47,8 +47,11 @@ mod demo {
     /// the seals, the peer could change or shrink the file during a read.
     fn receive_snapshot(socket: &UnixStream) -> Result<File> {
         let mut marker = [0u8; 1];
-        let (_, fds) = socket.recv_fds_exact_into::<1>(&mut marker)?;
-        let file = File::from(fds.into_iter().next().expect("exactly one descriptor"));
+        let (_, [fd]) = socket.recv_fds_array(&mut marker)?;
+        if marker != *b"S" {
+            return Err(Error::new(ErrorKind::InvalidData, "unexpected message"));
+        }
+        let file = File::from(fd);
         // SAFETY: F_GET_SEALS takes no argument and touches no memory.
         let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
         // Files without seal support return -1, which has every bit set.

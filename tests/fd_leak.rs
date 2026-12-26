@@ -44,11 +44,12 @@ fn surplus_fds_dropped_not_leaked() {
     // open-fd count by exactly one — proving the surplus are closed, not
     // merely omitted from the returned Vec.
     let before = count_open_fds();
-    let recv = rx.recv_fds::<1>().unwrap();
+    let mut buf = [0u8; 16];
+    let (n, fds) = rx.recv_fds_into::<1>(&mut buf).unwrap();
     let after = count_open_fds();
 
-    assert_eq!(recv.fds.len(), 1);
-    assert_eq!(&recv.data[..], b"trunc");
+    assert_eq!(fds.len(), 1);
+    assert_eq!(&buf[..n], b"trunc");
     assert_eq!(
         after - before,
         1,
@@ -73,7 +74,7 @@ fn exact_receive_error_closes_all_received_fds() {
 
     tx.send_fds(b"three", &[&f1, &f2, &f3]).unwrap();
 
-    let err = rx.recv_fds_exact::<1>().unwrap_err();
+    let err = rx.recv_fds_array::<1>(&mut [0u8; 16]).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 
     drop(rx);
@@ -121,7 +122,7 @@ fn scm_pidfd_is_closed_not_leaked() {
     let before = count_open_fds();
     for _ in 0..4 {
         tx.send_fds(b"x", &[&file]).unwrap();
-        drop(rx.recv_fds::<1>().unwrap());
+        drop(rx.recv_fds_into::<1>(&mut [0u8; 16]).unwrap());
     }
     assert_eq!(count_open_fds(), before, "SCM_PIDFD descriptors leaked");
 }

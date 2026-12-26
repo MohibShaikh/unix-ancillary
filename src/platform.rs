@@ -85,21 +85,6 @@ mod inner {
     ) -> io::Result<()> {
         Ok(())
     }
-
-    /// Descriptors to reserve when a receive requests `wanted`.
-    ///
-    /// Linux and Android enforce a hard `SCM_MAX_FD` ceiling of 253 per
-    /// message, so reserving more can never prevent truncation. BSD targets
-    /// keep a 253-descriptor floor and honor larger caller requests; truncation
-    /// must still be handled.
-    #[inline]
-    pub(crate) fn recv_budget(wanted: usize) -> usize {
-        if cfg!(any(target_os = "linux", target_os = "android")) {
-            253
-        } else {
-            wanted.max(253)
-        }
-    }
 }
 
 #[cfg(not(any(
@@ -117,22 +102,6 @@ mod inner {
     pub(crate) const RECV_FLAGS: libc::c_int = 0;
 
     pub(crate) use super::fallback::cloexec_received;
-
-    /// Descriptors to reserve when a receive requests `wanted`.
-    ///
-    /// XNU refuses a control message that needs more than `MCLBYTES` once its
-    /// descriptors expand to pointers (`sockargs`, bsd/kern/uipc_syscalls.c),
-    /// capping a single message at 254 descriptors. Other targets without
-    /// `MSG_CMSG_CLOEXEC` (illumos, Solaris, AIX) reserve `wanted` clamped to
-    /// `253..=1000`, keeping control storage on the stack.
-    #[inline]
-    pub(crate) fn recv_budget(wanted: usize) -> usize {
-        if cfg!(target_vendor = "apple") {
-            254
-        } else {
-            wanted.clamp(253, 1000)
-        }
-    }
 
     #[cfg(target_vendor = "apple")]
     mod send_flags {
@@ -195,6 +164,23 @@ mod inner {
 }
 
 pub(crate) use inner::*;
+
+/// Descriptors to make room for when a receive wants `wanted`.
+///
+/// Linux and Android allow 253 per message (`SCM_MAX_FD`). XNU allows 254: it
+/// refuses a control message that needs more than `MCLBYTES` once its
+/// descriptors expand to pointers (`sockargs`, bsd/kern/uipc_syscalls.c). The
+/// limit elsewhere is not known here, so follow the caller up to 1000, which
+/// keeps the storage on the stack.
+pub(crate) fn recv_budget(wanted: usize) -> usize {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        253
+    } else if cfg!(target_vendor = "apple") {
+        254
+    } else {
+        wanted.clamp(253, 1000)
+    }
+}
 
 #[cfg(test)]
 mod tests {

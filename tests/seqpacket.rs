@@ -41,9 +41,8 @@ fn messages_keep_their_boundaries_and_descriptors() {
     got.read_to_string(&mut text).unwrap();
     assert_eq!(text, "first");
 
-    let (n, fds) = seqpacket::recv_fds_exact_into::<1>(&b, &mut buf).unwrap();
+    let (n, [_fd]) = seqpacket::recv_fds_array(&b, &mut buf).unwrap();
     assert_eq!(&buf[..n], b"two");
-    assert_eq!(fds.len(), 1);
 }
 
 #[test]
@@ -51,18 +50,17 @@ fn empty_payload_carries_descriptors() {
     let (a, b) = pair(0);
     let file = tempfile::tempfile().unwrap();
     assert_eq!(seqpacket::send_fds(&a, b"", &[&file]).unwrap(), 0);
-    let received = seqpacket::recv_fds::<1>(&b).unwrap();
-    assert!(received.data.is_empty());
-    assert_eq!(received.fds.len(), 1);
+    let (n, [_fd]) = seqpacket::recv_fds_array(&b, &mut []).unwrap();
+    assert_eq!(n, 0);
 }
 
 #[test]
-fn surplus_is_counted_and_oversized_payload_is_an_error() {
+fn surplus_is_closed_and_oversized_payload_is_an_error() {
     let (a, b) = pair(0);
     let file = tempfile::tempfile().unwrap();
     seqpacket::send_fds(&a, b"x", &[&file, &file, &file]).unwrap();
-    let received = seqpacket::recv_fds::<1>(&b).unwrap();
-    assert_eq!((received.fds.len(), received.surplus_closed), (1, 2));
+    let (n, fds) = seqpacket::recv_fds_into::<1>(&b, &mut [0u8; 1]).unwrap();
+    assert_eq!((n, fds.len()), (1, 1));
 
     seqpacket::send_fds(&a, b"too long", &[&file]).unwrap();
     let mut small = [0u8; 2];
@@ -74,8 +72,8 @@ fn surplus_is_counted_and_oversized_payload_is_an_error() {
 fn closed_peer_is_an_empty_result() {
     let (a, b) = pair(0);
     drop(a);
-    let received = seqpacket::recv_fds::<1>(&b).unwrap();
-    assert!(received.data.is_empty() && received.fds.is_empty());
+    let (n, fds) = seqpacket::recv_fds_into::<1>(&b, &mut [0u8; 1]).unwrap();
+    assert_eq!((n, fds.len()), (0, 0));
 }
 
 #[cfg(feature = "tokio")]
@@ -89,10 +87,10 @@ async fn async_forms_round_trip_after_waiting() {
     let file = tempfile::tempfile().unwrap();
 
     let mut buf = [0u8; 16];
-    let (received, sent) = tokio::join!(
-        seqpacket::tokio::recv_fds_into::<1, _>(&b, &mut buf),
-        async { seqpacket::tokio::send_fds(&a, b"hi", &[&file]).await },
-    );
+    let (received, sent) =
+        tokio::join!(seqpacket::tokio::recv_fds_into::<1>(&b, &mut buf), async {
+            seqpacket::tokio::send_fds(&a, b"hi", &[&file]).await
+        },);
     assert_eq!(sent.unwrap(), 2);
     let (n, fds) = received.unwrap();
     assert_eq!((n, fds.len()), (2, 1));
@@ -101,8 +99,8 @@ async fn async_forms_round_trip_after_waiting() {
     seqpacket::tokio::send_fds(&a, b"hi", &[&file])
         .await
         .unwrap();
-    let (n, fds) = seqpacket::tokio::recv_fds_exact_into::<1, _>(&b, &mut buf)
+    let (n, [_fd]) = seqpacket::tokio::recv_fds_array(&b, &mut buf)
         .await
         .unwrap();
-    assert_eq!((n, fds.len()), (2, 1));
+    assert_eq!(n, 2);
 }

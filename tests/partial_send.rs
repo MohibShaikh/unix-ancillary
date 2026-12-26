@@ -7,7 +7,7 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
-use unix_ancillary::UnixStreamExt;
+use unix_ancillary::{UnixStreamExt, NO_FDS};
 
 #[test]
 fn completion_loop_finishes_the_payload_with_one_descriptor() {
@@ -55,4 +55,55 @@ fn completion_loop_finishes_the_payload_with_one_descriptor() {
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
         other => panic!("unexpected trailing data: {other:?}"),
     }
+}
+
+/// Fill a socket nobody reads, then resume from what the error reports. The peer
+/// must end up with the exact payload and one descriptor.
+#[test]
+fn error_says_where_to_resume() {
+    let (tx, mut rx) = UnixStream::pair().unwrap();
+    tx.set_nonblocking(true).unwrap();
+    let file = tempfile::tempfile().unwrap();
+    let payload: Vec<u8> = (0..4 << 20).map(|i| (i % 251) as u8).collect();
+
+    let err = tx.send_fds_all(&payload, &[&file]).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    let sent = err.bytes_sent();
+    assert!(sent > 0 && sent < payload.len());
+    assert_eq!(err.to_string(), format!("send failed after {sent} bytes"));
+    let source = std::error::Error::source(&err).unwrap();
+    let source: &std::io::Error = source.downcast_ref().unwrap();
+    assert_eq!(source.raw_os_error(), err.io_error().raw_os_error());
+
+    // Nothing more fits, so this attempt sends nothing and says so.
+    let err = tx.send_fds_all(&payload, &[&file]).unwrap_err();
+    assert_eq!(err.bytes_sent(), 0);
+    let err = std::io::Error::from(err);
+    assert_eq!(err.raw_os_error(), Some(libc::EAGAIN));
+
+    // Resume as the `SendAllError` docs say, still without blocking.
+    let expected = payload.clone();
+    let sender = std::thread::spawn(move || {
+        let mut sent = sent;
+        while let Err(err) = tx.send_fds_all(&payload[sent..], NO_FDS) {
+            assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+            sent += err.bytes_sent();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let mut received = vec![0u8; 1];
+    let (n, [_fd]) = rx.recv_fds_array(&mut received).unwrap();
+    assert_eq!(n, 1);
+    rx.read_to_end(&mut received).unwrap();
+    sender.join().unwrap();
+    assert!(received == expected, "payload differs after resuming");
+}
+
+#[test]
+fn descriptors_without_bytes_are_rejected() {
+    let (tx, _rx) = UnixStream::pair().unwrap();
+    let err = tx.send_fds_all(b"", &[&tx]).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(err.bytes_sent(), 0);
+    tx.send_fds_all(b"", NO_FDS).unwrap();
 }

@@ -120,7 +120,10 @@ fn maximum_rights_with_automatic_credentials_stream() {
     set_passcred(&rx, true).unwrap();
     let file = std::fs::File::open("/dev/null").unwrap();
     tx.send_fds(b"x", &[&file; 253]).unwrap();
-    assert_eq!(rx.recv_fds_exact::<253>().unwrap().fds.len(), 253);
+    assert_eq!(
+        rx.recv_fds_into::<253>(&mut [0u8; 16]).unwrap().1.len(),
+        253
+    );
 }
 
 #[test]
@@ -131,5 +134,8 @@ fn maximum_rights_with_automatic_credentials_datagram() {
     set_passcred(&rx, true).unwrap();
     let file = std::fs::File::open("/dev/null").unwrap();
     tx.send_fds(b"x", &[&file; 253]).unwrap();
-    assert_eq!(rx.recv_fds_exact::<253>().unwrap().fds.len(), 253);
+    assert_eq!(
+        rx.recv_fds_into::<253>(&mut [0u8; 16]).unwrap().1.len(),
+        253
+    );
 }

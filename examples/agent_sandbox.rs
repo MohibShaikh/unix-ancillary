@@ -34,9 +34,10 @@ async fn main() -> std::io::Result<()> {
 
     // Use the granted read-only fd. A real sandbox must separately restrict
     // filesystem access; this single-process demo does not do that.
-    let recv = sandbox.recv_fds::<1>().await?;
-    assert_eq!(&recv.data[..], b"capability");
-    let mut cap: std::fs::File = recv.fds.into_iter().next().unwrap().into();
+    let mut buf = [0u8; 64];
+    let (n, [fd]) = sandbox.recv_fds_array(&mut buf).await?;
+    assert_eq!(&buf[..n], b"capability");
+    let mut cap = std::fs::File::from(fd);
     assert!(
         cap.write_all(b"must be denied").is_err(),
         "granted capability must be read-only"

@@ -127,6 +127,34 @@ impl ScmCredentials {
 /// connect or before handing it the socket. Once on, the kernel attaches the
 /// sender's credentials to every message whether or not the sender asked, so
 /// this is usually all a receiver needs.
+///
+/// ```
+/// use std::io::IoSliceMut;
+/// use std::os::fd::AsFd;
+/// use std::os::unix::net::UnixStream;
+/// use unix_ancillary::{
+///     cmsg_recvmsg, set_passcred, AncillaryData, SocketAncillary, UnixStreamExt,
+/// };
+///
+/// # fn main() -> std::io::Result<()> {
+/// let (tx, rx) = UnixStream::pair()?;
+/// set_passcred(&rx, true)?;
+/// tx.send_fds_all(b"hi", &[&tx])?;
+///
+/// let (mut buf, mut storage) = ([0u8; 16], [0u8; 128]);
+/// let mut ancillary = SocketAncillary::new(&mut storage);
+/// let result = cmsg_recvmsg(rx.as_fd(), &mut [IoSliceMut::new(&mut buf)], &mut ancillary)?;
+/// assert!(!result.truncated);
+/// for message in ancillary.messages() {
+///     match message {
+///         AncillaryData::Credentials(sender) => assert_eq!(sender.pid() as u32, std::process::id()),
+///         AncillaryData::ScmRights(fds) => assert_eq!(fds.count(), 1),
+///         _ => {}
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub fn set_passcred<T: AsFd>(sock: &T, on: bool) -> io::Result<()> {
     let value: libc::c_int = i32::from(on);
     // SAFETY: passing a correctly sized int for a documented boolean option.
