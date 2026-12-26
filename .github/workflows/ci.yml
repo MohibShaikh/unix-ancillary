@@ -38,6 +38,8 @@ jobs:
         run: cargo check --manifest-path fuzz/Cargo.toml --locked
       - name: Verify multiprocess handoff
         run: cargo run --quiet --example multiprocess
+      - name: Verify sealed snapshot example
+        run: cargo run --quiet --example sealed_snapshot
       - name: Verify downstream API compatibility
         run: cargo run --quiet --example dep_api_check
       - name: Verify read-only capability example
