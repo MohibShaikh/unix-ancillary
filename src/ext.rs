@@ -134,16 +134,25 @@ pub(crate) fn check_stream_send<F>(data: &[u8], fds: &[F]) -> io::Result<()> {
 
 /// One `sendmsg` with `data` and `fds`.
 pub(crate) fn send<F: AsFd>(fd: BorrowedFd<'_>, data: &[u8], fds: &[F]) -> io::Result<usize> {
+    send_with_flags(fd, data, fds, 0)
+}
+
+pub(crate) fn send_with_flags<F: AsFd>(
+    fd: BorrowedFd<'_>,
+    data: &[u8],
+    fds: &[F],
+    flags: libc::c_int,
+) -> io::Result<usize> {
     let iov = [io::IoSlice::new(data)];
     // No descriptors: send no control message, not an empty SCM_RIGHTS header.
     if fds.is_empty() {
-        return cmsg::sendmsg_vectored(fd, &iov, &[], 0);
+        return cmsg::sendmsg_vectored(fd, &iov, &[], 0, flags);
     }
     let size = SocketAncillary::checked_buffer_size_for_rights(fds.len()).ok_or(AncillaryError)?;
     with_control(size, |buf| {
         let mut ancillary = SocketAncillary::new(buf);
         ancillary.add_rights(fds.iter().map(|f| f.as_fd().as_raw_fd()))?;
-        cmsg::sendmsg_vectored(fd, &iov, ancillary.buffer, ancillary.length)
+        cmsg::sendmsg_vectored(fd, &iov, ancillary.buffer, ancillary.length, flags)
     })
 }
 

@@ -5,23 +5,29 @@
 //! descriptors, so unlike a stream there is no framing to do, and a message
 //! with descriptors may have an empty payload.
 //!
+//! FreeBSD differs in two ways. A payload longer than your buffer is not an error:
+//! the rest arrives in the next receive. And it keeps messages apart only if the
+//! sender marks them with `MSG_EOR`. [`send_fds`] does, but a peer that isn't
+//! using this crate, or [`cmsg_sendmsg`](crate::cmsg_sendmsg), may not.
+//!
 //! macOS has no `AF_UNIX` `SOCK_SEQPACKET`. These functions never create a
 //! socket, so nothing here stops them working on one you already have.
 
 use std::io;
 use std::os::unix::io::{AsFd, OwnedFd};
 
-use crate::ext::{recv_array, recv_into, send};
+use crate::ext::{recv_array, recv_into, send_with_flags};
+use crate::platform::SEQPACKET_SEND_FLAGS;
 
 /// Send `data` and `fds` as one message. You keep your descriptors.
 pub fn send_fds(sock: &impl AsFd, data: &[u8], fds: &[impl AsFd]) -> io::Result<usize> {
-    send(sock.as_fd(), data, fds)
+    send_with_flags(sock.as_fd(), data, fds, SEQPACKET_SEND_FLAGS)
 }
 
 /// Receive one message with exactly `N` descriptors. Returns `(bytes_read, fds)`.
 ///
 /// Any other number is `InvalidData`, and so is a payload that does not fit
-/// `data_buf`. When `N > 0`, a closed peer is `UnexpectedEof`, or first
+/// `data_buf`, except on FreeBSD. When `N > 0`, a closed peer is `UnexpectedEof`, or first
 /// `ConnectionReset` if it left your data unread. An empty message without
 /// descriptors looks the same as a close. An error closes every descriptor
 /// received.
@@ -36,7 +42,7 @@ pub fn recv_fds_array<const N: usize>(
 /// `(bytes_read, fds)`.
 ///
 /// To notice extra descriptors, ask for one more than you accept. A payload that
-/// does not fit `data_buf` is `InvalidData`.
+/// does not fit `data_buf` is `InvalidData`, except on FreeBSD.
 ///
 /// A closed peer returns no bytes and no descriptors, or first `ConnectionReset`
 /// if it left your data unread. An empty message without descriptors looks the
@@ -64,8 +70,10 @@ pub mod tokio {
         data: &[u8],
         fds: &[impl AsFd],
     ) -> io::Result<usize> {
-        sock.async_io(Interest::WRITABLE, |s| send(s.as_fd(), data, fds))
-            .await
+        sock.async_io(Interest::WRITABLE, |s| {
+            send_with_flags(s.as_fd(), data, fds, SEQPACKET_SEND_FLAGS)
+        })
+        .await
     }
 
     /// Async [`recv_fds_array`](super::recv_fds_array).

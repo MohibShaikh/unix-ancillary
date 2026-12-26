@@ -1,7 +1,7 @@
 //! A blocking `send_fds_all` whose first `sendmsg` really does stop short. The
 //! send timeout makes the kernel return the bytes accepted so far while the
 //! reader is still asleep, so the completion loop has to run.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "freebsd"))]
 
 use std::io::Read;
 use std::os::fd::AsRawFd;

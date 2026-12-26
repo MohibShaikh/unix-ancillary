@@ -78,8 +78,8 @@ include two real processes (`multiprocess`) and framed messages on a stream
 Don't use versions before 0.6.0. Their low-level API has safety bugs, listed in
 the [changelog](https://github.com/MohibShaikh/unix-ancillary/blob/main/CHANGELOG.md).
 
-CI runs the tests on Linux and macOS. It only compiles for FreeBSD, Android and
-illumos.
+CI runs the tests on Linux and macOS, and only compiles for FreeBSD, Android and
+illumos. The tests also pass on FreeBSD 15.1, run by hand for this release.
 
 If you already use `rustix`, its ancillary buffers also return owned descriptors
 and you may not need this crate.

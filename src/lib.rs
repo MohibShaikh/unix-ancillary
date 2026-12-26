@@ -67,8 +67,10 @@
 //! After `InvalidData` on a stream, drop the connection. Some bytes are gone, so
 //! you no longer know where the next message starts.
 //!
-//! The kernel chooses the closed-peer errors. They were checked on Linux, and
-//! other systems can differ. Reaching your process's open-file limit during a
+//! The kernel chooses the closed-peer errors. The table shows Linux. FreeBSD
+//! reports a peer that closed with your data unread as an ordinary close, and a
+//! datagram send to a closed peer as `ConnectionReset`. Its seqpacket sockets
+//! also handle long payloads differently, see [`seqpacket`]. Reaching your process's open-file limit during a
 //! receive also shows up as truncated descriptors on Linux.
 //!
 //! A failed receive closes every descriptor the kernel handed over. macOS can
@@ -174,7 +176,7 @@ pub fn cmsg_sendmsg(
             "clear the receive buffer before building a send",
         ));
     }
-    cmsg::sendmsg_vectored(fd, iov, ancillary.buffer, ancillary.length)
+    cmsg::sendmsg_vectored(fd, iov, ancillary.buffer, ancillary.length, 0)
 }
 
 /// Receive data with ancillary control messages from a Unix socket.

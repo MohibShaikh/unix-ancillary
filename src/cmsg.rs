@@ -18,6 +18,7 @@ pub(crate) fn sendmsg_vectored(
     iov: &[io::IoSlice<'_>],
     ancillary_buf: &[u8],
     ancillary_len: usize,
+    extra_flags: libc::c_int,
 ) -> io::Result<usize> {
     // `mem::zeroed::<msghdr>()` is sound on every libc target: every field is
     // either explicitly initialised below or unused for `sendmsg` (msg_name*,
@@ -42,7 +43,8 @@ pub(crate) fn sendmsg_vectored(
     loop {
         // SAFETY: same justification as above; SEND_FLAGS is defined by
         // platform.rs for every target.
-        let ret = unsafe { libc::sendmsg(fd.as_raw_fd(), &msg, platform::SEND_FLAGS) };
+        let ret =
+            unsafe { libc::sendmsg(fd.as_raw_fd(), &msg, platform::SEND_FLAGS | extra_flags) };
         if ret >= 0 {
             return Ok(ret as usize);
         }

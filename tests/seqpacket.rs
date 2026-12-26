@@ -1,10 +1,10 @@
-//! `AF_UNIX` `SOCK_SEQPACKET` descriptor passing. Linux only here: macOS has no
-//! such socket, and CI runs no BSD kernel.
-#![cfg(target_os = "linux")]
+//! `AF_UNIX` `SOCK_SEQPACKET` descriptor passing. macOS has no such socket, and
+//! CI runs no BSD kernel, so run this on FreeBSD by hand.
+#![cfg(any(target_os = "linux", target_os = "freebsd"))]
 
 use std::io::{Read, Seek, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
-use unix_ancillary::seqpacket;
+use unix_ancillary::{seqpacket, NO_FDS};
 
 fn pair(extra_flags: libc::c_int) -> (OwnedFd, OwnedFd) {
     let mut fds = [0; 2];
@@ -64,8 +64,25 @@ fn surplus_is_closed_and_oversized_payload_is_an_error() {
 
     seqpacket::send_fds(&a, b"too long", &[&file]).unwrap();
     let mut small = [0u8; 2];
-    let err = seqpacket::recv_fds_into::<1>(&b, &mut small).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    let result = seqpacket::recv_fds_into::<1>(&b, &mut small);
+    if cfg!(target_os = "freebsd") {
+        assert_eq!((result.unwrap().0, &small), (2, b"to"));
+    } else {
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+}
+
+/// Descriptors happen to keep FreeBSD's messages apart, so send none.
+#[test]
+fn messages_without_descriptors_stay_separate() {
+    let (a, b) = pair(0);
+    seqpacket::send_fds(&a, b"ab", NO_FDS).unwrap();
+    seqpacket::send_fds(&a, b"cd", NO_FDS).unwrap();
+    let mut buf = [0u8; 16];
+    for expected in [b"ab", b"cd"] {
+        let (n, fds) = seqpacket::recv_fds_into::<1>(&b, &mut buf).unwrap();
+        assert_eq!((&buf[..n], fds.len()), (&expected[..], 0));
+    }
 }
 
 #[test]

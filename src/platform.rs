@@ -165,6 +165,14 @@ mod inner {
 
 pub(crate) use inner::*;
 
+/// Extra flags for a seqpacket send. FreeBSD joins messages together unless each
+/// one is marked as a complete record.
+pub(crate) const SEQPACKET_SEND_FLAGS: libc::c_int = if cfg!(target_os = "freebsd") {
+    libc::MSG_EOR
+} else {
+    0
+};
+
 /// Descriptors to make room for when a receive wants `wanted`.
 ///
 /// Linux and Android allow 253 per message (`SCM_MAX_FD`). XNU allows 254: it
@@ -224,7 +232,7 @@ mod tests {
         let mut anc = SocketAncillary::new(&mut sbuf);
         anc.add_fds(&[file.as_fd()]).unwrap();
         let iov = [IoSlice::new(b"x")];
-        cmsg::sendmsg_vectored(tx.as_fd(), &iov, anc.buffer, anc.length).unwrap();
+        cmsg::sendmsg_vectored(tx.as_fd(), &iov, anc.buffer, anc.length, 0).unwrap();
 
         // Raw recvmsg with flags = 0 (NOT MSG_CMSG_CLOEXEC) so the delivered
         // fd is inheritable — the state a macOS kernel always hands back.
