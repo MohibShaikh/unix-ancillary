@@ -84,6 +84,48 @@ fn messages_without_descriptors_stay_separate() {
     }
 }
 
+/// A nearly full socket must not make messages join. Linux refuses the message
+/// that doesn't fit; FreeBSD takes part of it, and the docs say how to finish.
+#[test]
+fn full_socket_keeps_messages_apart() {
+    let (a, b) = pair(libc::SOCK_NONBLOCK);
+    let message = [7u8; 1000];
+    let mut whole = 0;
+    let accepted = loop {
+        match seqpacket::send_fds(&a, &message, NO_FDS) {
+            Ok(1000) => whole += 1,
+            Ok(n) => break n,
+            Err(err) => {
+                assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+                break 0;
+            }
+        }
+    };
+    let mut buf = [0u8; 4096];
+    for _ in 0..2 {
+        let (n, _) = seqpacket::recv_fds_into::<0>(&b, &mut buf).unwrap();
+        assert_eq!(n, 1000);
+    }
+    assert!(accepted == 0 || cfg!(target_os = "freebsd"), "short send");
+    if accepted > 0 {
+        let rest = &message[accepted..];
+        assert_eq!(seqpacket::send_fds(&a, rest, NO_FDS).unwrap(), rest.len());
+    }
+    assert_eq!(seqpacket::send_fds(&a, b"next", NO_FDS).unwrap(), 4);
+    // What is left: the other whole messages, any finished one, then "next".
+    let mut left = 0;
+    loop {
+        let (n, _) = seqpacket::recv_fds_into::<0>(&b, &mut buf).unwrap();
+        if n == 4 {
+            assert_eq!(&buf[..n], b"next");
+            break;
+        }
+        left += n;
+    }
+    let finished = if accepted > 0 { 1000 } else { 0 };
+    assert_eq!(left, (whole - 2) * 1000 + finished);
+}
+
 #[test]
 fn closed_peer_is_an_empty_result() {
     let (a, b) = pair(0);

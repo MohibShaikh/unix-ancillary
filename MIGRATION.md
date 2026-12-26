@@ -57,6 +57,8 @@ The vectored methods did some checks that `cmsg_sendmsg` and `cmsg_recvmsg` leav
 to you. The [`cmsg_recvmsg`](https://docs.rs/unix-ancillary/latest/unix_ancillary/fn.cmsg_recvmsg.html)
 docs have a full example.
 
+- Size the control buffer for the most descriptors you accept, plus credentials if
+  you turned them on. The old methods always made room for the Linux maximum.
 - Check `truncated` and `data_truncated` after a receive. They are not errors.
 - On a stream, send at least one byte with descriptors. Otherwise nothing is sent
   and you get `Ok(0)`.

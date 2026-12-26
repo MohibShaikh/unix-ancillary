@@ -26,12 +26,18 @@ pub const NO_FDS: &[BorrowedFd<'static>] = &[];
 
 /// `send_fds_all` failed, possibly after sending something.
 ///
-/// The descriptors go out with the first bytes. If [`bytes_sent`] is 0, nothing
-/// was sent and you can retry. Otherwise the peer has the descriptors, so either
-/// drop the connection or finish without them:
-/// `send_fds_all(&data[sent..], NO_FDS)`. That call can fail partway too, so keep
-/// adding its `bytes_sent` to `sent`. Don't finish with `write_all`, which
-/// doesn't say how far it got.
+/// The descriptors go out with the first bytes. What to do depends on the error:
+///
+/// - **`WouldBlock`**, from a non-blocking socket or a write timeout. If
+///   [`bytes_sent`] is 0, nothing was sent, so retry the same call. Otherwise the
+///   descriptors went too, so finish without them:
+///   `send_fds_all(&data[sent..], NO_FDS)`. That can fail partway as well, so keep
+///   adding its `bytes_sent` to `sent`. Don't finish with `write_all`, which
+///   doesn't say how far it got.
+/// - **`BrokenPipe` or `ConnectionReset`.** The peer closed, so the connection is
+///   finished. It may have received the descriptors first. macOS and the BSDs can
+///   report 0 bytes even then, so don't rely on the count to decide whether to send
+///   them to someone else.
 ///
 /// ```
 /// use std::io::{ErrorKind, Result};
@@ -82,7 +88,8 @@ pub struct SendAllError {
 }
 
 impl SendAllError {
-    /// How many payload bytes were sent before the error.
+    /// How many payload bytes the kernel said it accepted before the error. This
+    /// can be too low if the peer closed, see [`SendAllError`].
     pub fn bytes_sent(&self) -> usize {
         self.bytes_sent
     }
@@ -274,8 +281,8 @@ pub trait UnixStreamExt: sealed::Sealed {
     /// This is the one to use on a stream. You keep your descriptors. With descriptors,
     /// `data` needs at least one byte.
     ///
-    /// On an error, [`SendAllError::bytes_sent`] says whether the peer already has the
-    /// descriptors. Don't send them again if it does.
+    /// On an error, see [`SendAllError`] before you retry: the peer may already have
+    /// the descriptors.
     ///
     /// This can make several sends, so concurrent calls on one socket can mix their
     /// bytes. Hold a lock around the whole call if threads or tasks share it.

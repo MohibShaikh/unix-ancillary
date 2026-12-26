@@ -46,7 +46,8 @@
 //!
 //! # Errors
 //!
-//! Receive rows are for `recv_fds_array` with `N > 0` and a buffer that isn't
+//! This is what Linux does. See [Platform differences](#platform-differences) for
+//! the others. Receive rows are for `recv_fds_array` with `N > 0` and a buffer that isn't
 //! empty:
 //!
 //! | What happened | Stream | Seqpacket | Datagram |
@@ -75,10 +76,13 @@
 //!
 //! # Platform differences
 //!
-//! - **Closed peers.** The kernel chooses these errors, and the table shows Linux.
-//!   FreeBSD reports a peer that closed with your data unread as an ordinary
-//!   close, and a datagram send to a closed peer as `ConnectionReset`.
-//! - **Long seqpacket payloads** are not an error on FreeBSD, see [`seqpacket`].
+//! - **Closed peers.** On FreeBSD, a stream or seqpacket peer that closed with your
+//!   data unread looks like an ordinary close. On a datagram socket, the next send
+//!   or receive returns `ConnectionReset`, and later sends fail with `EDESTADDRREQ`.
+//! - **Failed sends.** On macOS and the BSDs, a send that fails because the peer
+//!   closed can report 0 bytes after delivering some, see [`SendAllError`].
+//! - **Seqpacket on FreeBSD** splits long payloads instead of failing, and a
+//!   non-blocking send can stop short, see [`seqpacket`].
 //! - **Descriptors per receive.** There is room for 253 plus credentials on Linux
 //!   and Android, 254 on macOS, and between 253 and 1000 elsewhere, depending on
 //!   `N`.

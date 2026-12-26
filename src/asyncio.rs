@@ -23,8 +23,8 @@ pub trait AsyncUnixStreamExt: sealed::Sealed {
     /// This is the one to use on a stream. You keep your descriptors. With descriptors,
     /// `data` needs at least one byte.
     ///
-    /// On an error, [`SendAllError::bytes_sent`] says whether the peer already has the
-    /// descriptors. Don't send them again if it does.
+    /// On an error, see [`SendAllError`] before you retry: the peer may already have
+    /// the descriptors.
     ///
     /// If you cancel this, for example with `tokio::select!`, the descriptors and part of
     /// `data` may already be sent, with no way to tell. Drop the connection then.

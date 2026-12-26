@@ -11,7 +11,7 @@ Fewer methods, the same on every socket type. See
   `let (n, [file]) = rx.recv_fds_array(&mut buf)?`. A closed stream is
   `UnexpectedEof`.
 - Breaking: `send_fds_all` returns `SendAllError`, which says how many bytes were
-  sent and so whether the peer has your descriptors.
+  sent, so you can resume after `WouldBlock` without sending descriptors twice.
 - Add `NO_FDS`, an empty descriptor list for sending bytes alone.
 - Breaking: remove `recv_fds`, `recv_fds_exact`, `recv_fds_exact_into`,
   `send_fds_vectored`, `recv_fds_vectored` and `ReceivedFds`.

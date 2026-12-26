@@ -5,10 +5,17 @@
 //! descriptors, so unlike a stream there is no framing to do, and a message
 //! with descriptors may have an empty payload.
 //!
-//! FreeBSD differs in two ways. A payload longer than your buffer is not an error:
-//! the rest arrives in the next receive. And it keeps messages apart only if the
-//! sender marks them with `MSG_EOR`. [`send_fds`] does, but a peer that isn't
-//! using this crate, or [`cmsg_sendmsg`](crate::cmsg_sendmsg), may not.
+//! FreeBSD differs in three ways:
+//!
+//! - A payload longer than your buffer is not an error. The rest arrives in the
+//!   next receive.
+//! - A non-blocking [`send_fds`] can accept only part of a message when the socket is
+//!   nearly full, where Linux returns `WouldBlock`. If it returns less than
+//!   `data.len()`, finish with `send_fds(sock, &data[n..], NO_FDS)` before sending
+//!   anything else, or the next message joins this one.
+//! - It keeps messages apart only if the sender marks them with `MSG_EOR`.
+//!   [`send_fds`] does, but a peer that isn't using this crate, or
+//!   [`cmsg_sendmsg`](crate::cmsg_sendmsg), may not.
 //!
 //! macOS has no `AF_UNIX` `SOCK_SEQPACKET`. These functions never create a
 //! socket, so nothing here stops them working on one you already have.
@@ -20,6 +27,9 @@ use crate::ext::{recv_array, recv_into, send_with_flags};
 use crate::platform::SEQPACKET_SEND_FLAGS;
 
 /// Send `data` and `fds` as one message. You keep your descriptors.
+///
+/// Returns the bytes accepted, which is all of `data` except on FreeBSD, where a
+/// non-blocking send can stop short. See the [module docs](self).
 pub fn send_fds(sock: &impl AsFd, data: &[u8], fds: &[impl AsFd]) -> io::Result<usize> {
     send_with_flags(sock.as_fd(), data, fds, SEQPACKET_SEND_FLAGS)
 }
@@ -66,7 +76,8 @@ pub mod tokio {
     use ::tokio::io::Interest;
     use std::os::unix::io::AsRawFd;
 
-    /// Async [`send_fds`](super::send_fds).
+    /// Async [`send_fds`](super::send_fds). On FreeBSD, check for a short count: this
+    /// socket is always non-blocking.
     pub async fn send_fds(
         sock: &AsyncFd<impl AsFd + AsRawFd>,
         data: &[u8],

@@ -59,10 +59,10 @@ include two real processes (`multiprocess`) and framed messages on a stream
 - **Streams have no message boundaries.** One receive can return part of a send,
   or data from several. Add framing as in the `framed`
   example, or use a datagram or seqpacket socket.
-- **Don't send descriptors twice.** If `send_fds_all` fails, its error says how
-  many bytes were sent. If that isn't 0, the descriptors arrived too, so send only
-  the remaining bytes, with `NO_FDS`. If you cancel the async version, you can't
-  tell, so drop the connection.
+- **Don't send descriptors twice.** `send_fds_all` can fail after sending them. On
+  `WouldBlock`, its error says how many bytes went. If that isn't 0, the
+  descriptors went too, so send only the remaining bytes, with `NO_FDS`. If the
+  peer closed or you cancelled the async version, assume it may have them.
 - **Lock a shared stream.** `send_fds_all` can make several sends, so two threads
   using one socket can mix their bytes.
 - **Expect disconnects.** When the peer closes a stream, `recv_fds_array` returns
