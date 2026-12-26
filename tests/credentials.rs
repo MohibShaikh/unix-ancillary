@@ -162,6 +162,10 @@ fn end_of_stream_has_no_credentials() {
         assert_eq!(result.bytes_read, bytes);
         assert_eq!(ancillary.messages().count(), messages);
     }
+    // The same with no room for bytes, as in a loop over `&mut buf[filled..]`.
+    let result = cmsg_recvmsg(rx.as_fd(), &mut [], &mut ancillary).unwrap();
+    assert_eq!(result.bytes_read, 0);
+    assert_eq!(ancillary.messages().count(), 0);
 }
 
 /// An empty message is a real one, so its credentials must survive.

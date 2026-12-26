@@ -7,6 +7,11 @@ Upgrading across a breaking release? See [MIGRATION.md](MIGRATION.md).
 Fewer methods, the same on every socket type. See
 [MIGRATION.md](MIGRATION.md#from-06) for each replacement.
 
+- Security: when a stream peer closes, `cmsg_recvmsg` no longer returns
+  credentials. Linux attaches blank ones there, usually claiming uid 0, and code
+  that checked the uid before the byte count could mistake any peer for root.
+  Affects 0.5.0 to 0.6.3 on Linux and Android. On those versions, ignore
+  credentials from a stream receive that returned 0 bytes.
 - Add `recv_fds_array`, which returns exactly the descriptors you name:
   `let (n, [file]) = rx.recv_fds_array(&mut buf)?`. A closed stream is
   `UnexpectedEof`.
@@ -20,11 +25,6 @@ Fewer methods, the same on every socket type. See
 - Breaking: the async `seqpacket` receives take one generic argument, not two.
 - FreeBSD: fix `seqpacket` messages running together when sent close to each
   other.
-- Security: when a stream peer closes, `cmsg_recvmsg` no longer returns
-  credentials. Linux attaches blank ones there, usually claiming uid 0, and code
-  that checked the uid before the byte count could mistake any peer for root.
-  Affects 0.5.0 to 0.6.3 on Linux and Android. On those versions, ignore
-  credentials from a stream receive that returned 0 bytes.
 - Correct the `ScmCredentials` docs: Linux attaches the sender's real user and
   group ids, not the effective ones.
 - illumos: receives set close-on-exec in the kernel where it is supported, which
