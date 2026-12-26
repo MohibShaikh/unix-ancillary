@@ -139,3 +139,21 @@ pub(crate) unsafe fn flatten_fds(buffer: &[u8]) -> Vec<OwnedFd> {
     };
     fds
 }
+
+/// Whether this is a `SOCK_STREAM` socket. If the kernel won't say, assume so,
+/// because the caller then drops credentials rather than trusting them.
+pub(crate) fn is_stream(fd: BorrowedFd<'_>) -> bool {
+    let mut kind: libc::c_int = libc::SOCK_STREAM;
+    let mut len = mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: the buffer and length match the option's documented size.
+    unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&mut kind as *mut libc::c_int).cast(),
+            &mut len,
+        )
+    };
+    kind == libc::SOCK_STREAM
+}

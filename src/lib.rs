@@ -177,7 +177,9 @@ pub struct RecvResult {
 
 /// Send data with ancillary control messages over a Unix socket.
 ///
-/// Low-level API. Prefer [`UnixStreamExt::send_fds_all`] on streams.
+/// Low-level API. Prefer [`UnixStreamExt::send_fds_all`] on streams. On a FreeBSD
+/// seqpacket socket this doesn't mark the end of a message, so messages can join,
+/// see [`seqpacket`].
 ///
 /// Unlike the convenience methods, this does not check the stream payload rule.
 /// On a stream, an empty payload returns `Ok(0)` and delivers no descriptors.
@@ -281,10 +283,17 @@ fn recv_into_ancillary(
     // every delivered descriptor, including those not yet processed.
     unsafe {
         ancillary::take_received(&ancillary.buffer[..result.ancillary_len], |message| {
-            if result.bytes_read > 0 || !message.is_blank_credentials() {
-                received.push(message)
-            }
+            received.push(message)
         });
+    }
+    // Linux attaches blank credentials to the end of a stream. Nobody sent them,
+    // and their uid is whatever host root maps to here, so it can pass for root or
+    // another real user. An empty message on another socket type is a real one.
+    if result.bytes_read == 0
+        && received.iter().any(|m| m.is_credentials_without_pid())
+        && cmsg::is_stream(fd)
+    {
+        received.retain(|m| !m.is_credentials_without_pid());
     }
     if let Err(err) = platform::cloexec_received(received.iter().flat_map(|m| m.fds())) {
         received.clear();

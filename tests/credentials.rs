@@ -140,8 +140,9 @@ fn maximum_rights_with_automatic_credentials_datagram() {
     );
 }
 
-/// Linux attaches all-zero credentials to the end of a stream. Passing them on
-/// would make any peer that closes look like root.
+/// Linux attaches blank credentials to the end of a stream. Passing them on would
+/// make any peer that closes look like root, or like another user in a namespace
+/// that maps host root elsewhere.
 #[test]
 fn end_of_stream_has_no_credentials() {
     use std::io::IoSliceMut;

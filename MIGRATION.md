@@ -66,6 +66,19 @@ docs have a full example.
   and you get `Ok(0)`.
 - On Tokio, make the call inside the socket's `async_io`, as shown below.
 
+A send:
+
+```rust,ignore
+// 0.6
+tx.send_fds_vectored(&parts, &[&file])?;
+
+// 0.7
+let mut storage = [0u8; 128];
+let mut ancillary = SocketAncillary::new(&mut storage);
+ancillary.add_fds(&[file.as_fd()])?;
+cmsg_sendmsg(tx.as_fd(), &parts, &ancillary)?;
+```
+
 A receive into a header and a body, for one descriptor:
 
 ```rust,ignore

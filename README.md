@@ -49,7 +49,7 @@ include two real processes (`multiprocess`) and framed messages on a stream
 | You want to | Use |
 |---|---|
 | Send on a stream | `send_fds_all` |
-| Send on a datagram or seqpacket socket | `send_fds` |
+| Send on a connected datagram or seqpacket socket | `send_fds` |
 | Receive exactly the descriptors you name | `recv_fds_array` |
 | Receive up to `N` descriptors, closing any extras | `recv_fds_into` |
 | Use credentials (Linux and Android), several buffers or your own control buffer | `cmsg_sendmsg`, `cmsg_recvmsg` |
@@ -76,7 +76,8 @@ On streams:
 - **Lock a shared socket.** `send_fds_all` can make several sends, so two threads
   can mix their bytes.
 - **Expect disconnects.** `recv_fds_array` returns `UnexpectedEof` when the peer
-  closes, or first `ConnectionReset` if it left your data unread. After
+  closes, or first `ConnectionReset` if it left your data unread. `recv_fds_into`
+  returns 0 bytes instead of `UnexpectedEof`. After
   `InvalidData`, drop the connection, because some of its bytes are gone.
 
 The [API docs](https://docs.rs/unix-ancillary) have a table of errors for each
