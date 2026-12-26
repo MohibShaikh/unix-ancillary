@@ -115,23 +115,12 @@
 //!
 //! # Going faster
 //!
-//! Nearly all the time in a handoff is spent in the kernel, so the way to go
-//! faster is to ask the kernel for less.
-//!
-//! - **Batch.** If several descriptors are ready together, send them in one
-//!   message. This is often faster per descriptor, so measure it. Linux allows
-//!   253 per message, and an error loses the whole batch.
-//! - **Pass long-lived descriptors once.** Let the receiver keep them, and send
-//!   small ids over the same socket afterwards. Both sides then have to agree on
-//!   when an id is retired and what happens on reconnect. Closing your copy does
-//!   not close the receiver's.
-//! - **Share large data instead of copying it.** On Linux, pass a sealed `memfd`
-//!   and let the receiver read the parts it needs. This suits data that is read
-//!   many times. The `sealed_snapshot` example shows the checks the receiver
-//!   needs.
-//! - **For a constant stream of messages**, use a shared-memory crate such as
-//!   [`shmem-ipc`](https://docs.rs/shmem-ipc) or
-//!   [`iceoryx2`](https://docs.rs/iceoryx2).
+//! Nearly all the time is spent in the kernel, so ask it for less: send descriptors
+//! that are ready together in one message, or pass long-lived ones once and refer
+//! to them by id. For large data that is read many times, share a sealed `memfd`
+//! as in the `sealed_snapshot` example. For a constant stream of messages, use a
+//! shared-memory crate such as [`shmem-ipc`](https://docs.rs/shmem-ipc) or
+//! [`iceoryx2`](https://docs.rs/iceoryx2).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 

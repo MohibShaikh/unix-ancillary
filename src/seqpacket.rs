@@ -52,7 +52,8 @@ pub fn recv_fds_array<const N: usize>(
 /// Receive one message with up to `N` descriptors and close any others. Returns
 /// `(bytes_read, fds)`.
 ///
-/// To notice extra descriptors, ask for one more than you accept. A payload that
+/// To notice extra descriptors, ask for one more than you accept: use
+/// `recv_fds_into::<3>(&socket, &mut buf)` to accept two. A payload that
 /// does not fit `data_buf` is `InvalidData`, except on FreeBSD.
 ///
 /// A closed peer returns no bytes and no descriptors, or first `ConnectionReset`

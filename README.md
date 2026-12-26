@@ -49,10 +49,12 @@ include two real processes (`multiprocess`) and framed messages on a stream
 | You want to | Use |
 |---|---|
 | Send on a stream | `send_fds_all` |
-| Send on a connected datagram or seqpacket socket | `send_fds` |
-| Receive exactly the descriptors you name | `recv_fds_array` |
-| Receive up to `N` descriptors, closing any extras | `recv_fds_into` |
-| Use credentials (Linux and Android), several buffers or your own control buffer | `cmsg_sendmsg`, `cmsg_recvmsg` |
+| Send on a connected datagram socket | `send_fds` |
+| Receive exactly the descriptors you name | `let (n, [a, b]) = rx.recv_fds_array(&mut buf)?` |
+| Receive up to 3, closing any extras | `let (n, fds) = rx.recv_fds_into::<3>(&mut buf)?` |
+| Do any of these on a seqpacket socket | `seqpacket::send_fds(&socket, ..)` and so on |
+| Check who sent a message (Linux and Android) | `set_passcred`, then `cmsg_recvmsg`, as in the `credentials` example |
+| Use several buffers or your own control buffer | `cmsg_sendmsg`, `cmsg_recvmsg` |
 
 ## Before you ship
 

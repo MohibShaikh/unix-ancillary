@@ -66,6 +66,18 @@ pub trait AsyncUnixStreamExt: sealed::Sealed {
     /// Receive up to `N` descriptors and close any others. Returns
     /// `(bytes_read, fds)`.
     ///
+    /// ```no_run
+    /// # use unix_ancillary::AsyncUnixStreamExt;
+    /// # async fn f(rx: tokio::net::UnixStream) -> std::io::Result<()> {
+    /// let mut buf = [0u8; 64];
+    /// // Accept at most two, and notice a third.
+    /// let (n, fds) = rx.recv_fds_into::<3>(&mut buf).await?;
+    /// if fds.len() > 2 {
+    ///     return Err(std::io::ErrorKind::InvalidData.into());
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
     /// To notice extra descriptors, ask for one more than you accept. A closed peer
     /// returns no bytes and no descriptors, or first `ConnectionReset` if it left your
     /// data unread.
@@ -147,6 +159,18 @@ pub trait AsyncUnixDatagramExt: sealed::Sealed {
 
     /// Receive up to `N` descriptors and close any others. Returns
     /// `(bytes_read, fds)`.
+    ///
+    /// ```no_run
+    /// # use unix_ancillary::AsyncUnixDatagramExt;
+    /// # async fn f(rx: tokio::net::UnixDatagram) -> std::io::Result<()> {
+    /// let mut buf = [0u8; 64];
+    /// // Accept at most two, and notice a third.
+    /// let (n, fds) = rx.recv_fds_into::<3>(&mut buf).await?;
+    /// if fds.len() > 2 {
+    ///     return Err(std::io::ErrorKind::InvalidData.into());
+    /// }
+    /// # Ok(()) }
+    /// ```
     ///
     /// To notice extra descriptors, ask for one more than you accept. A payload
     /// that does not fit `data_buf` is `InvalidData`.
