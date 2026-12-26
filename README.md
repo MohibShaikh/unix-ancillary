@@ -1,44 +1,18 @@
 # unix-ancillary
 
-Safe file-descriptor passing on standard and Tokio Unix sockets, on stable Rust.
+Pass open files and sockets between processes over Unix sockets, on stable Rust.
 
 [![Crates.io](https://img.shields.io/crates/v/unix-ancillary.svg)](https://crates.io/crates/unix-ancillary)
 [![Documentation](https://docs.rs/unix-ancillary/badge.svg)](https://docs.rs/unix-ancillary)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## When to use it
-
-Use this crate for small FD-passing integrations: hand a connected socket to a
-worker, pass an already-open file to another process, or transfer a listener
-for graceful restart. Extension traits supply owned receives, exact descriptor
-counts, complete stream sends, and explicit truncation errors.
-
-The default dependency is `libc`. Tokio support is optional. The MSRV is Rust
-1.75. New tokio releases can need a newer compiler (tokio 1.54.1 needs 1.85), so
-on Rust 1.75 the `tokio` feature needs a pin:
-`cargo update -p tokio --precise 1.50.0`. This is a transport primitive; it does not authenticate peers, frame
-streams, spawn workers, or enforce a sandbox.
-
-| Your integration | A reasonable starting point |
-|---|---|
-| Standard or Tokio Unix sockets; simple FD handoff | `unix-ancillary` |
-| Already using `rustix`; need configurable ancillary buffers or syscall flags | [rustix ancillary buffers](https://docs.rs/rustix/latest/src/rustix/net/send_recv/msg.rs.html) |
-| Need Unix socket addressing | [uds](https://github.com/tormol/uds), which is [no longer maintained](https://github.com/tormol/uds/issues/29) |
-| Existing raw-FD sendfd integration | Consider the [migration guide](MIGRATION.md) if automatic ownership and error policies reduce your code |
-
-`rustix` also supports owned received descriptors. An extra convenience dependency
-may not help a project already using it. Std's ancillary API remains nightly-only
-and its `ScmRights` iterator yields raw descriptors.
-
-## Quick start
-
-Versions before 0.6.0 have low-level safety issues described in the
-[changelog](CHANGELOG.md). See [MIGRATION.md](MIGRATION.md) when upgrading.
+You send anything that is `AsFd` and receive `OwnedFd`, which closes on drop.
+It works on std sockets, on Tokio sockets with the `tokio` feature, and on
+`SOCK_SEQPACKET` sockets. The only default dependency is `libc`.
 
 ```toml
 [dependencies]
 unix-ancillary = "0.6"
-# Add features = ["tokio"] for the async extension traits.
 ```
 
 ```rust
@@ -49,157 +23,51 @@ let (tx, rx) = UnixStream::pair().unwrap();
 let file = std::fs::File::open("/dev/null").unwrap();
 tx.send_fds_all(b"F", &[&file]).unwrap();
 
-// Dedicated channel: one marker byte and exactly one descriptor.
 let mut marker = [0u8; 1];
 let (n, fds) = rx.recv_fds_exact_into::<1>(&mut marker).unwrap();
-assert_eq!(n, 1);
-assert_eq!(&marker, b"F");
-assert_eq!(fds.len(), 1);
-// Each received OwnedFd closes on drop. The original file remains owned here.
+assert_eq!((n, &marker), (1, b"F"));
+let received = std::fs::File::from(fds.into_iter().next().unwrap());
 ```
 
-Run a real parent/child exchange:
+For two real processes, run `cargo run --example multiprocess`. For Tokio,
+import `AsyncUnixStreamExt` and add `.await`.
 
-```bash
-cargo run --example multiprocess
-```
+## Which method
 
-The child receives a read-only file descriptor over a private Unix socket and
-checks that writes fail. Only the socket path is passed as an argument. Both
-processes retain their normal OS permissions; this example does not sandbox them.
+| You want to | Use |
+|---|---|
+| Send descriptors and the whole payload on a stream | `send_fds_all` |
+| Make one `sendmsg` call and handle partial sends yourself | `send_fds` |
+| Receive exactly `N` descriptors or an error | `recv_fds_exact` |
+| Receive up to `N` and close any extras | `recv_fds` |
+| Reuse your own buffer | the `_into` variants |
+| Send or read credentials, or control the ancillary buffer | `cmsg_sendmsg`, `cmsg_recvmsg` |
 
-## Choosing an operation
+## Before you ship
 
-- `send_fds` / `send_fds_vectored`: one successful `sendmsg`, returning accepted
-  payload bytes. On a stream, descriptors may be delivered with only a prefix
-  of the payload. Do not resend them when completing the remaining bytes.
-- `send_fds_all`: attach descriptors once and finish the payload. An error or
-  async cancellation can leave a prefix delivered; discard or otherwise recover
-  the connection through your protocol. On a non-blocking socket, `WouldBlock`
-  from the blocking form may occur after descriptors were already sent; do not
-  retry `send_fds_all`. Concurrent writers must serialize whole protocol
-  operations if interleaving would be invalid.
-- `recv_fds` / `recv_fds_into`: receive up to `N` descriptors and close surplus.
-  The allocating variant uses 4 KiB for streams and 64 KiB for datagrams, and
-  reports how many it closed in `surplus_closed`.
-- `recv_fds_exact` / `recv_fds_exact_into`: reject fewer or more than `N` descriptors
-  in this receive, closing the entire batch and discarding its bytes on mismatch.
-  This does not wait for later stream bytes or descriptors to complete a message.
-  With `N > 0`, a closed peer is the same `InvalidData` error.
-- Convenience datagram receives reject payload truncation with `InvalidData`.
-  All convenience receives reject ancillary truncation with `InvalidData`.
-- Vectored methods are available on both blocking traits and the async stream
-  trait. The async datagram trait currently exposes scalar operations.
+- **Streams have no message boundaries.** One receive can return part of a send,
+  or data from several. Add framing, or use a datagram or seqpacket socket.
+- **Don't retry a failed `send_fds_all`.** The descriptors may already have
+  arrived, and a retry sends them twice. Drop the connection instead.
+- **Handle `InvalidData`.** Receives return it when the kernel truncates a
+  message or the descriptor count is wrong. The crate closes every descriptor
+  it was given first.
+- **macOS has a fork race.** The kernel can't set close-on-exec during the
+  receive, so a `fork` and `exec` on another thread can inherit the descriptor.
+  Hold one lock around both if that matters to you.
+- **Check what you receive.** This crate doesn't authenticate the peer or check
+  what kind of file a descriptor refers to.
 
-Unix streams do not preserve send-call boundaries. A receive may deliver a
-prefix of a send or data from multiple sends. Use a protocol with explicit
-framing and descriptor association, or a datagram transport when appropriate.
-Stream sends with descriptors require at least one ordinary payload byte.
+CI runs the tests on Linux and macOS. It only compiles for FreeBSD, Android and
+illumos.
 
-## Tokio
+If you already use `rustix`, its ancillary buffers also return owned descriptors
+and you may not need this crate.
 
-Enable `features = ["tokio"]`, then import `AsyncUnixStreamExt` or
-`AsyncUnixDatagramExt`. Their scalar operations mirror the blocking API:
+The minimum Rust version is 1.75. On 1.75 the `tokio` feature needs an older
+Tokio: `cargo update -p tokio --precise 1.50.0`.
 
-```rust,ignore
-use tokio::net::UnixStream;
-use unix_ancillary::AsyncUnixStreamExt;
-
-let (tx, rx) = UnixStream::pair()?;
-let file = std::fs::File::open("/dev/null")?;
-tx.send_fds_all(b"F", &[&file]).await?;
-let mut marker = [0u8; 1];
-let (n, fds) = rx.recv_fds_exact_into::<1>(&mut marker).await?;
-assert_eq!(n, 1);
-assert_eq!(fds.len(), 1);
-```
-
-## Seqpacket
-
-`unix_ancillary::seqpacket` has the same operations as free functions over any
-connected `SOCK_SEQPACKET` socket that is `AsFd`, and `seqpacket::tokio` has async
-forms over `AsyncFd`. Messages keep their boundaries, so an empty payload can carry
-descriptors, and a payload too long for the buffer is `InvalidData`. Tests run on
-Linux. macOS has no `AF_UNIX` `SOCK_SEQPACKET`.
-
-## Low-level ancillary data
-
-`cmsg_sendmsg` does not apply the stream payload rule. On a stream, an empty
-payload returns `Ok(0)` and the kernel delivers no descriptors.
-
-`cmsg_recvmsg_peek` (Linux/Android) reads a message without consuming it. Those
-kernels install fresh duplicates on each peek, and each copy is yours to close.
-
-`SocketAncillary` accepts caller-provided byte storage at any alignment.
-`add_fds` retains the lifetime of the borrowed descriptors. `cmsg_recvmsg`
-owns received descriptors before returning, including when it reports
-truncation through `RecvResult`.
-
-Call `messages(&mut self)` to drain the received messages. Dropping a buffer,
-clearing it, or starting another receive closes unread descriptors. Dropping a
-message or rights iterator closes its unconsumed descriptors. Send buffers
-produce no received messages. After a receive, call `clear` before building a
-send; use a separate send buffer to forward received descriptors.
-
-Linux/Android additionally expose `ScmCredentials`, `add_credentials`, and
-`set_passcred` / `passcred` over `AsFd`. Enable `SO_PASSCRED` before the peer
-sends. On a message already queued, Linux reports pid 0 and the overflow uid and
-gid instead of the sender. Reserve `buffer_size_for_rights(n) + buffer_size_for_credentials()` bytes for
-combined low-level messages. Credentials and descriptors arrive from the same
-receive. High-level FD-only methods discard credentials; use the low-level API
-when your protocol validates them. See [migration examples](MIGRATION.md).
-
-## Safety and platform limits
-
-- Received descriptors have `FD_CLOEXEC` set. Linux, Android and the supported
-  BSD targets use `MSG_CMSG_CLOEXEC` atomically. macOS uses `fcntl` afterward.
-- **macOS fork race:** a concurrent `fork` + `exec` between receive and `fcntl`
-  can inherit a descriptor. Applications requiring that protection must
-  coordinate both process creation and receiving with the same lock.
-- Sends suppress SIGPIPE on Linux/Android/BSD and illumos/Solaris with
-  `MSG_NOSIGNAL` (illumos/Solaris are compile-checked only) and on Apple with
-  `SO_NOSIGPIPE`. Other Unix targets use a fallback without this guarantee.
-- Linux/Android convenience receives reserve space for 253 descriptors plus
-  credentials. BSD uses a 253-descriptor floor. macOS reserves 254 descriptors
-  (XNU's single-message limit). Other targets without `MSG_CMSG_CLOEXEC` reserve
-  the requested count clamped to `253..=1000`. These budgets do not make
-  truncation impossible; applications must handle receive errors.
-- Every descriptor delivered in the control buffer is owned and cleaned up.
-  Kernel handling of descriptors omitted by truncation is platform-specific;
-  userspace cannot close descriptor numbers it was not given.
-- A send to a closed peer returns `BrokenPipe`. On Apple this comes from mapping
-  the `EINVAL` that `SO_NOSIGPIPE` returns on such a socket.
-- CI executes tests on Linux and macOS, and compiles FreeBSD, Android and
-  illumos without running them. Nothing in CI checks kernel behavior on BSD,
-  Android or illumos. OpenBSD, NetBSD and DragonFly are not compiled in CI.
-
-## Cost
-
-A send allocates nothing. A receive allocates its returned `Vec` when descriptors
-arrive and nothing when none do; `recv_fds` also allocates its data buffer. Control
-storage stays on the stack up to 4 KiB, covering Linux, Android, macOS, and
-default budgets on other targets. On macOS, sends pay one `setsockopt` and
-receives pay one `fcntl` per received descriptor. `tests/allocations.rs` checks
-these counts on Linux.
-
-## Verification
-
-The test suite covers partial sends, ancillary truncation, SIGPIPE with the default signal handler,
-strict counts, payload truncation, ownership cleanup, repeated drains, arbitrary
-buffer alignment, and combined credentials at Linux's FD limit. A compile-fail
-doctest checks that a send buffer cannot outlive its descriptors. CI also runs
-the parent/child example and a downstream API compatibility example.
-
-The separate fuzz workspace shares the receive byte parser. Arbitrary input
-never manufactures `OwnedFd`. CI compiles it; run an instrumented campaign with:
-
-```bash
-cargo install cargo-fuzz
-cargo +nightly fuzz run parse_cmsg
-```
-
-See [CHANGELOG.md](CHANGELOG.md) and [MIGRATION.md](MIGRATION.md) before upgrading.
-
-## License
-
-MIT
+[API docs](https://docs.rs/unix-ancillary) ·
+[Migration guide](https://github.com/MohibShaikh/unix-ancillary/blob/main/MIGRATION.md) ·
+[Changelog](https://github.com/MohibShaikh/unix-ancillary/blob/main/CHANGELOG.md) ·
+MIT license

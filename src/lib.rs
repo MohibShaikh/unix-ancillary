@@ -39,6 +39,13 @@
 //! workload forks concurrently with fd-receiving threads, hold a fork lock
 //! around the receive.
 //!
+//! # Cost
+//!
+//! A send does not allocate. A receive allocates the returned `Vec` when
+//! descriptors arrive, and `recv_fds` also allocates its data buffer. Control
+//! storage up to 4 KiB stays on the stack. macOS adds one `setsockopt` per send
+//! and one `fcntl` per received descriptor.
+//!
 //! # Quick start
 //!
 //! ```no_run
