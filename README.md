@@ -52,7 +52,7 @@ include two real processes (`multiprocess`) and framed messages on a stream
 | Send on a connected datagram socket | `send_fds` |
 | Receive exactly the descriptors you name | `let (n, [a, b]) = rx.recv_fds_array(&mut buf)?` |
 | Receive up to 3, closing any extras | `let (n, fds) = rx.recv_fds_into::<3>(&mut buf)?` |
-| Do any of these on a seqpacket socket | `seqpacket::send_fds(&socket, ..)` and so on |
+| Send or receive on a seqpacket socket | `seqpacket::send_fds(&socket, ..)` and so on |
 | Check who sent a message (Linux and Android) | `set_passcred`, then `cmsg_recvmsg`, as in the `credentials` example |
 | Use several buffers or your own control buffer | `cmsg_sendmsg`, `cmsg_recvmsg` |
 
@@ -62,7 +62,7 @@ Everywhere:
 
 - **Check what you receive.** This crate doesn't authenticate the peer or check
   what kind of file a descriptor refers to.
-- **macOS, illumos and Solaris have a fork race.** The kernel can't set
+- **macOS, Solaris and illumos before 2024 have a fork race.** The kernel can't set
   close-on-exec during the receive, so a `fork` and `exec` on another thread can
   inherit the descriptor. Hold one lock around both if that matters to you.
 

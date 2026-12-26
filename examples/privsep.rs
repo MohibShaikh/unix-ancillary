@@ -6,38 +6,49 @@
 //! worker can't accidentally leak the listening socket into anything it later
 //! `exec`s.
 //!
-//! Both roles run in one process over a socketpair for a self-contained,
-//! runnable demo. In production the worker is a separate, privilege-dropped
-//! process on the other end of the socket (fork/exec).
+//! Run with: `cargo run --example privsep`. A real server would drop the worker's
+//! privileges before it handles any connection.
 
-use std::net::TcpListener;
+use std::io::{Error, Read, Result, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::process::Command;
 
 use unix_ancillary::UnixStreamExt;
 
-fn main() -> std::io::Result<()> {
-    let (priv_side, worker_side) = UnixStream::pair()?;
+fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--worker") {
+        return worker();
+    }
+    let (socket, worker_end) = UnixStream::pair()?;
+    // The worker finds its end of the socket on stdin.
+    let mut worker = Command::new(std::env::current_exe()?)
+        .arg("--worker")
+        .stdin(OwnedFd::from(worker_end))
+        .spawn()?;
 
-    // --- privileged side: bind, then pass the listener fd to the worker ---
-    // Port 0 = any free port, so the example needs no privileges to run; in
-    // production this is where you'd bind :80 / :443 as root.
+    // Port 0 is any free port, so this runs without privileges. In production,
+    // this is where you'd bind port 80 or 443 as root.
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
-    println!("[privileged] bound {addr}, handing the listening socket to worker");
-    priv_side.send_fds_all(b"listener", &[&listener])?;
-    drop(listener); // privileged side is done with it
+    socket.send_fds_all(b"L", &[&listener])?;
+    drop(listener);
 
-    // --- worker side: receive the listener fd and serve from it ---
-    let mut buf = [0u8; 64];
-    let (n, [fd]) = worker_side.recv_fds_array(&mut buf)?;
-    assert_eq!(&buf[..n], b"listener");
-    let worker_listener = TcpListener::from(fd);
-    println!(
-        "[worker] received the listening socket, now serving on {} \
-         (never called bind() itself)",
-        worker_listener.local_addr()?
-    );
-    // worker_listener.accept()? ... in a real server the worker loops here.
-
+    // Act as a client. Only the worker holds the listener now.
+    let mut reply = String::new();
+    TcpStream::connect(addr)?.read_to_string(&mut reply)?;
+    println!("client of {addr} got: {reply}");
+    if !worker.wait()?.success() {
+        return Err(Error::other("worker failed"));
+    }
     Ok(())
+}
+
+fn worker() -> Result<()> {
+    let socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+    let mut marker = [0u8; 1];
+    let (_, [listener]) = socket.recv_fds_array(&mut marker)?;
+    let (mut client, _) = TcpListener::from(listener).accept()?;
+    write!(client, "hello from worker {}", std::process::id())
 }

@@ -71,19 +71,21 @@ pub fn recv_fds_into<const N: usize>(
 /// [`AsyncFd`](::tokio::io::unix::AsyncFd). Enabled by the `tokio` feature.
 /// Cancelling any of these loses nothing.
 ///
-/// ```ignore
+/// ```
 /// use std::os::fd::OwnedFd;
 /// use tokio::io::unix::AsyncFd;
-/// use unix_ancillary::seqpacket::tokio as seqpacket;
+/// use unix_ancillary::seqpacket;
 ///
-/// // `socket` is an `OwnedFd` that you have already made non-blocking.
-/// // SAFETY: an `OwnedFd` stays open and keeps its descriptor number.
-/// let socket: AsyncFd<OwnedFd> = unsafe { AsyncFd::register(socket)? };
-/// // On older Tokio versions, use `AsyncFd::new(socket)?` instead.
-///
-/// let mut buf = [0u8; 64];
-/// let (n, [fd]) = seqpacket::recv_fds_array(&socket, &mut buf).await?;
+/// async fn receive(socket: &AsyncFd<OwnedFd>) -> std::io::Result<OwnedFd> {
+///     let mut buf = [0u8; 64];
+///     let (_n, [fd]) = seqpacket::tokio::recv_fds_array(socket, &mut buf).await?;
+///     Ok(fd)
+/// }
 /// ```
+///
+/// Make the socket non-blocking first, then wrap it with `AsyncFd::register`, or
+/// with `AsyncFd::new` on Tokio versions that don't have `register`. `register` is
+/// `unsafe`, and an `OwnedFd` meets its requirements.
 #[cfg(feature = "tokio")]
 pub mod tokio {
     use super::*;

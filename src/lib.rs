@@ -71,6 +71,9 @@
 //! On seqpacket, keep receiving after `ConnectionReset` until the peer shows as
 //! closed, or you lose messages that were already delivered.
 //!
+//! On a datagram socket, receive what is queued before sending to a peer that may
+//! have closed. On Linux, the `ConnectionRefused` send discards it.
+//!
 //! After `InvalidData` on a stream, drop the connection. Some bytes are gone, so
 //! you no longer know where the next message starts.
 //!
@@ -99,9 +102,9 @@
 //! - **`SIGPIPE`.** Sends don't raise it on Linux, Android, Apple, BSD, illumos or
 //!   Solaris. On other systems, ignore the signal yourself.
 //!
-//! # Fork race on macOS, illumos and Solaris
+//! # Fork race on macOS and Solaris
 //!
-//! These systems cannot set close-on-exec as part of the receive, so this crate sets it
+//! These systems, and illumos before 2024, cannot set close-on-exec as part of the receive, so this crate sets it
 //! straight afterwards. A `fork` and `exec` on another thread in between can
 //! inherit the descriptor. If that matters, hold one lock around both.
 //!

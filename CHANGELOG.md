@@ -26,6 +26,8 @@ Fewer methods, the same on every socket type. See
   Affects 0.5.0 to 0.6.3 on Linux and Android.
 - Correct the `ScmCredentials` docs: Linux attaches the sender's real user and
   group ids, not the effective ones.
+- illumos: receives set close-on-exec in the kernel where it is supported, which
+  closes the fork race. Compile-checked only.
 - BSD: receives make room for at most 1000 descriptors, however large `N` is.
 - Add examples for framed messages on a stream (`framed`, `framed_tokio`), `seqpacket`, sender
   `credentials`, and sharing large read-only data (`sealed_snapshot`).

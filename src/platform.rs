@@ -99,7 +99,15 @@ mod inner {
     /// Flags passed to `recvmsg`. macOS et al. don't support
     /// `MSG_CMSG_CLOEXEC`; we set it via `fcntl` post-recv, accepting the
     /// brief inherit-across-exec race.
-    pub(crate) const RECV_FLAGS: libc::c_int = 0;
+    ///
+    /// illumos has supported the flag since 2024 and older kernels ignore it, so
+    /// ask for it and keep the `fcntl`. The value is from its sys/socket.h, as
+    /// the oldest libc this crate accepts doesn't export it.
+    pub(crate) const RECV_FLAGS: libc::c_int = if cfg!(target_os = "illumos") {
+        0x1000
+    } else {
+        0
+    };
 
     pub(crate) use super::fallback::cloexec_received;
 
