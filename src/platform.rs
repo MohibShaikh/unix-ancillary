@@ -16,7 +16,7 @@
 #[allow(dead_code)]
 pub(crate) mod fallback {
     use std::io;
-    use std::os::unix::io::RawFd;
+    use std::os::unix::io::{AsRawFd, OwnedFd, RawFd};
 
     fn set_cloexec(fd: RawFd) -> io::Result<()> {
         // SAFETY: F_SETFD on a kernel-supplied fd is always defined. A freshly
@@ -29,18 +29,9 @@ pub(crate) mod fallback {
 
     /// Apply CLOEXEC to already-owned descriptors. The caller drops the whole
     /// batch on failure, closing processed and unprocessed descriptors alike.
-    pub(crate) fn cloexec_received(
-        messages: &[crate::ancillary::ReceivedMessage],
+    pub(crate) fn cloexec_received<'a>(
+        fds: impl IntoIterator<Item = &'a OwnedFd>,
     ) -> io::Result<()> {
-        for message in messages {
-            cloexec_fds(message.fds())?;
-        }
-        Ok(())
-    }
-
-    /// Flat-list form of [`cloexec_received`], with the same batch contract.
-    pub(crate) fn cloexec_fds(fds: &[std::os::fd::OwnedFd]) -> io::Result<()> {
-        use std::os::fd::AsRawFd;
         for fd in fds {
             set_cloexec(fd.as_raw_fd())?;
         }
@@ -70,6 +61,7 @@ pub(crate) mod fallback {
 ))]
 mod inner {
     use std::io;
+    use std::os::unix::io::OwnedFd;
 
     /// Flags passed to `recvmsg`. On supported platforms we ask the kernel to
     /// set `FD_CLOEXEC` atomically.
@@ -88,31 +80,10 @@ mod inner {
 
     /// No-op on platforms with `MSG_CMSG_CLOEXEC` — kernel handled it.
     #[inline]
-    pub(crate) fn cloexec_received(
-        _messages: &[crate::ancillary::ReceivedMessage],
+    pub(crate) fn cloexec_received<'a>(
+        _fds: impl IntoIterator<Item = &'a OwnedFd>,
     ) -> io::Result<()> {
         Ok(())
-    }
-
-    /// No-op on platforms with `MSG_CMSG_CLOEXEC` — kernel handled it.
-    #[inline]
-    pub(crate) fn cloexec_fds(_fds: &[std::os::fd::OwnedFd]) -> io::Result<()> {
-        Ok(())
-    }
-
-    /// Descriptors to reserve when a receive requests `wanted`.
-    ///
-    /// Linux and Android enforce a hard `SCM_MAX_FD` ceiling of 253 per
-    /// message, so reserving more can never prevent truncation. BSD targets
-    /// keep a 253-descriptor floor and honor larger caller requests; truncation
-    /// must still be handled.
-    #[inline]
-    pub(crate) fn recv_budget(wanted: usize) -> usize {
-        if cfg!(any(target_os = "linux", target_os = "android")) {
-            253
-        } else {
-            wanted.max(253)
-        }
     }
 }
 
@@ -128,25 +99,17 @@ mod inner {
     /// Flags passed to `recvmsg`. macOS et al. don't support
     /// `MSG_CMSG_CLOEXEC`; we set it via `fcntl` post-recv, accepting the
     /// brief inherit-across-exec race.
-    pub(crate) const RECV_FLAGS: libc::c_int = 0;
-
-    pub(crate) use super::fallback::{cloexec_fds, cloexec_received};
-
-    /// Descriptors to reserve when a receive requests `wanted`.
     ///
-    /// XNU refuses a control message that needs more than `MCLBYTES` once its
-    /// descriptors expand to pointers (`sockargs`, bsd/kern/uipc_syscalls.c),
-    /// capping a single message at 254 descriptors. Other targets without
-    /// `MSG_CMSG_CLOEXEC` (illumos, Solaris, AIX) reserve `wanted` clamped to
-    /// `253..=1000`, keeping control storage on the stack.
-    #[inline]
-    pub(crate) fn recv_budget(wanted: usize) -> usize {
-        if cfg!(target_vendor = "apple") {
-            254
-        } else {
-            wanted.clamp(253, 1000)
-        }
-    }
+    /// illumos has supported the flag since 2024 and older kernels ignore it, so
+    /// ask for it and keep the `fcntl`. The value is from its sys/socket.h, as
+    /// the oldest libc this crate accepts doesn't export it.
+    pub(crate) const RECV_FLAGS: libc::c_int = if cfg!(target_os = "illumos") {
+        0x1000
+    } else {
+        0
+    };
+
+    pub(crate) use super::fallback::cloexec_received;
 
     #[cfg(target_vendor = "apple")]
     mod send_flags {
@@ -210,6 +173,31 @@ mod inner {
 
 pub(crate) use inner::*;
 
+/// Extra flags for a seqpacket send. FreeBSD joins messages together unless each
+/// one is marked as a complete record.
+pub(crate) const SEQPACKET_SEND_FLAGS: libc::c_int = if cfg!(target_os = "freebsd") {
+    libc::MSG_EOR
+} else {
+    0
+};
+
+/// Descriptors to make room for when a receive wants `wanted`.
+///
+/// Linux and Android allow 253 per message (`SCM_MAX_FD`). XNU allows 254: it
+/// refuses a control message that needs more than `MCLBYTES` once its
+/// descriptors expand to pointers (`sockargs`, bsd/kern/uipc_syscalls.c). The
+/// limit elsewhere is not known here, so follow the caller up to 1000, which
+/// keeps the storage on the stack.
+pub(crate) fn recv_budget(wanted: usize) -> usize {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        253
+    } else if cfg!(target_vendor = "apple") {
+        254
+    } else {
+        wanted.clamp(253, 1000)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{fallback, recv_budget};
@@ -252,7 +240,7 @@ mod tests {
         let mut anc = SocketAncillary::new(&mut sbuf);
         anc.add_fds(&[file.as_fd()]).unwrap();
         let iov = [IoSlice::new(b"x")];
-        cmsg::sendmsg_vectored(tx.as_fd(), &iov, anc.buffer, anc.length).unwrap();
+        cmsg::sendmsg_vectored(tx.as_fd(), &iov, anc.buffer, anc.length, 0).unwrap();
 
         // Raw recvmsg with flags = 0 (NOT MSG_CMSG_CLOEXEC) so the delivered
         // fd is inheritable — the state a macOS kernel always hands back.
@@ -269,8 +257,7 @@ mod tests {
         let anc_len = msg.msg_controllen as usize;
 
         // SAFETY: this test alone owns the fresh recvmsg output.
-        let received = unsafe { crate::ancillary::take_received(&anc_buf[..anc_len]) };
-        let fds: Vec<_> = received.iter().flat_map(|message| message.fds()).collect();
+        let fds = unsafe { cmsg::flatten_fds(&anc_buf[..anc_len]) };
         assert_eq!(fds.len(), 1);
         let fd = fds[0].as_raw_fd();
 
@@ -278,7 +265,7 @@ mod tests {
         let before = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         assert_eq!(before & libc::FD_CLOEXEC, 0, "arrived with CLOEXEC unset");
 
-        fallback::cloexec_received(&received).unwrap();
+        fallback::cloexec_received(&fds).unwrap();
 
         let after = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         assert_eq!(

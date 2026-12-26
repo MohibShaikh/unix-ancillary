@@ -1,88 +1,93 @@
-//! Safe, ergonomic Unix socket ancillary data (SCM_RIGHTS fd passing).
+//! Pass open files and sockets between processes over Unix sockets.
 //!
-//! This crate provides a safe Rust API for sending and receiving file
-//! descriptors over Unix domain sockets via `SCM_RIGHTS`.
+//! Send anything that is `AsFd`, or mix types with
+//! `&[file.as_fd(), socket.as_fd()]`. Receive `OwnedFd`, which closes on drop.
 //!
-//! # Design
-//!
-//! - **No `RawFd` in the public API** — `OwnedFd` and `BorrowedFd` only.
-//! - **Automatic cleanup** — received fds are `OwnedFd`, closed on drop.
-//! - **Ownership on receive** — descriptors are owned before the receive
-//!   function returns. Low-level buffers close unread descriptors on clear,
-//!   reuse or drop; message iterators close unconsumed descriptors on drop.
-//! - **CLOEXEC errors are surfaced** — on platforms without
-//!   `MSG_CMSG_CLOEXEC` (notably macOS), a failed `fcntl` closes the whole batch.
-//!
-//! # Truncation policy
-//!
-//! Convenience receives reject ancillary truncation and datagram payload
-//! truncation with `InvalidData`, closing every descriptor delivered in the
-//! control buffer. Linux/Android reserve room for 253 descriptors plus sender
-//! credentials. BSD uses a 253-descriptor floor; this is not a claim about
-//! every BSD kernel's maximum. macOS reserves 254 descriptors (XNU's single-
-//! message limit). Other targets reserve the requested count clamped to
-//! `253..=1000`. Additional control messages or platform limits can still cause
-//! truncation; callers must handle the error.
-//!
-//! Low-level [`cmsg_recvmsg`] exposes truncation flags and owns the delivered
-//! descriptors even when truncated, including on Apple kernels, which report a
-//! length longer than what they copied. Size [`SocketAncillary`] for the messages
-//! your protocol accepts, then drain [`SocketAncillary::messages`] once.
-//! Platform handling of descriptors omitted from the control buffer is a
-//! kernel responsibility; this crate cannot close descriptors it cannot observe.
-//!
-//! # CLOEXEC race on macOS
-//!
-//! macOS lacks `MSG_CMSG_CLOEXEC` on `recvmsg`. This crate sets `FD_CLOEXEC`
-//! via `fcntl` immediately after the syscall returns, but a concurrent
-//! `fork`+`exec` between the two can leak the fd into the child. If your
-//! workload forks concurrently with fd-receiving threads, hold a fork lock
-//! around the receive.
-//!
-//! # Quick start
-//!
-//! ```no_run
+//! ```
 //! use std::os::unix::net::UnixStream;
 //! use unix_ancillary::UnixStreamExt;
 //!
-//! let (tx, rx) = UnixStream::pair().unwrap();
+//! # fn main() -> std::io::Result<()> {
+//! let (tx, rx) = UnixStream::pair()?;
+//! let file = std::fs::File::open("/dev/null")?;
+//! tx.send_fds_all(b"hello", &[&file])?;
 //!
-//! let file = std::fs::File::open("/dev/null").unwrap();
-//! tx.send_fds(b"hello", &[&file]).unwrap();
-//!
-//! let recv = rx.recv_fds::<1>().unwrap();
-//! assert_eq!(&recv.data[..], b"hello");
-//! assert_eq!(recv.fds.len(), 1);
+//! let mut buf = [0u8; 64];
+//! let (n, [received]) = rx.recv_fds_array(&mut buf)?;
+//! assert_eq!(&buf[..n], b"hello");
+//! let received = std::fs::File::from(received);
+//! # Ok(())
+//! # }
 //! ```
 //!
-//! # Stream semantics
+//! # Where to start
 //!
-//! Unix streams do not preserve send-call boundaries: a receive call may
-//! return bytes or descriptors from multiple sends, or only part of one send.
-//! Use a framed protocol (or a datagram / seqpacket socket) when
-//! descriptor-to-message association matters. Sending one or more descriptors
-//! over a stream requires at least one payload byte.
+//! | Socket | Use |
+//! |---|---|
+//! | std stream or datagram | [`UnixStreamExt`], [`UnixDatagramExt`] |
+//! | Tokio stream or datagram (`tokio` feature) | `AsyncUnixStreamExt`, `AsyncUnixDatagramExt` |
+//! | `SOCK_SEQPACKET` | [`seqpacket`] |
+//! | Any, with credentials (Linux and Android), several buffers or your own control buffer | [`cmsg_sendmsg`], [`cmsg_recvmsg`] |
 //!
-//! # Choosing a send / receive method
+//! Every socket has the same three calls:
 //!
-//! - [`UnixStreamExt::send_fds`] is one `sendmsg` — a single atomic call,
-//!   not a message transaction. A partial accept leaves descriptors
-//!   delivered and bytes pending.
-//! - [`UnixStreamExt::send_fds_all`] sends descriptors exactly once, then
-//!   completes the remaining ordinary bytes with signal-safe sends.
-//! - [`UnixStreamExt::recv_fds`] is permissive: up to `N` descriptors, and
-//!   surplus descriptors are closed automatically.
-//! - [`UnixStreamExt::recv_fds_exact`] validates the descriptor count,
-//!   returning `InvalidData` unless the peer sent exactly `N`.
-//! - Datagram methods reject payload truncation with `InvalidData`; use
-//!   [`cmsg_recvmsg`] to inspect a truncated datagram via
-//!   [`RecvResult::data_truncated`].
-//! - Sends are `SIGPIPE`-safe (`MSG_NOSIGNAL` on Linux, Android, BSD, and
-//!   illumos/Solaris; `SO_NOSIGPIPE` on Apple; illumos/Solaris are
-//!   compile-checked only) and retry internally on `EINTR`.
+//! - `send_fds` makes one `sendmsg`.
+//! - `recv_fds_array` receives exactly the descriptors you ask for.
+//! - `recv_fds_into` receives up to `N` and closes the rest.
+//!
+//! These take `&self`, so on Tokio's split halves call them through `half.as_ref()`.
+//!
+//! On a stream, send with `send_fds_all` instead. A single `send_fds` can deliver
+//! the descriptors but only part of the bytes.
+//!
+//! # Streams have no message boundaries
+//!
+//! A receive can return part of one send, or data from several. Use framing, or
+//! a datagram or seqpacket socket, when it matters which bytes a descriptor
+//! came with. The `framed` example shows how to do it on a stream. A stream send with descriptors needs at least one payload byte.
+//!
+//! # Errors
+//!
+//! This is what Linux does. See [`platform_differences`] for
+//! the others. Receive rows are for `recv_fds_array` with `N > 0` and a buffer that isn't
+//! empty:
+//!
+//! | What happened | Stream | Seqpacket | Datagram |
+//! |---|---|---|---|
+//! | Receive: peer closed | `UnexpectedEof` | `UnexpectedEof` | No error, keeps waiting |
+//! | Receive: peer closed with your data unread | `ConnectionReset` once, after any data still queued, then `UnexpectedEof` | `ConnectionReset` once, before any messages still queued | No error, keeps waiting |
+//! | Receive: wrong number of descriptors | `InvalidData` | `InvalidData` | `InvalidData` |
+//! | Receive: descriptors truncated | `InvalidData` | `InvalidData` | `InvalidData` |
+//! | Receive: payload longer than the buffer | No error, the rest comes next | `InvalidData` | `InvalidData` |
+//! | Either: would block, on a non-blocking socket or after a timeout | `WouldBlock` | `WouldBlock` | `WouldBlock` |
+//! | Send: peer closed | `BrokenPipe` | `BrokenPipe` | `ConnectionRefused`, then `NotConnected` |
+//! | Send: peer closed with your data unread | `BrokenPipe` or `ConnectionReset` | `ConnectionReset` once, then `BrokenPipe` | Same as above |
+//! | Send: more than 253 descriptors | `InvalidInput` | `InvalidInput` | `InvalidInput` |
+//! | Send: descriptors but no bytes | `InvalidInput` | Allowed | Allowed |
+//!
+//! `recv_fds_into` accepts any number of descriptors and closes those beyond `N`.
+//! Where the table says `UnexpectedEof`, it returns no bytes and no descriptors.
+//! On seqpacket, an empty message without descriptors looks the same as a close.
+//!
+//! On seqpacket, keep receiving after `ConnectionReset` until the peer shows as
+//! closed, or you lose messages that were already delivered.
+//!
+//! On a datagram socket, receive what is queued before sending to a peer that may
+//! have closed. On Linux, the `ConnectionRefused` send discards it.
+//!
+//! After `InvalidData` on a stream, drop the connection. Some bytes are gone, so
+//! you no longer know where the next message starts.
+//!
+//! A failed receive closes every descriptor the kernel handed over. To inspect a
+//! truncated message instead, use [`cmsg_recvmsg`]. `EINTR` is retried for you.
+//!
+//! # More
+//!
+//! - [`platform_differences`]: what changes outside Linux, including a fork race on
+//!   macOS.
+//! - [`performance`]: what a call costs, and how to go faster.
 
 #![deny(unsafe_op_in_unsafe_fn)]
-#![doc = include_str!("../MIGRATION.md")]
 
 #[cfg(not(unix))]
 compile_error!("unix-ancillary only supports Unix platforms");
@@ -97,10 +102,18 @@ mod ext;
 mod platform;
 pub mod seqpacket;
 
+// Documentation pages, not part of the API.
+#[cfg(doc)]
+#[path = "guide/performance.rs"]
+pub mod performance;
+#[cfg(doc)]
+#[path = "guide/platform_differences.rs"]
+pub mod platform_differences;
+
 pub use ancillary::{AncillaryData, AncillaryError, Messages, ScmRights, SocketAncillary};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use credentials::{passcred, set_passcred, ScmCredentials};
-pub use ext::{ReceivedFds, UnixDatagramExt, UnixStreamExt};
+pub use ext::{SendAllError, UnixDatagramExt, UnixStreamExt, NO_FDS};
 
 #[cfg(feature = "tokio")]
 pub use asyncio::{AsyncUnixDatagramExt, AsyncUnixStreamExt};
@@ -126,7 +139,9 @@ pub struct RecvResult {
 
 /// Send data with ancillary control messages over a Unix socket.
 ///
-/// Low-level API. Prefer [`UnixStreamExt::send_fds`] for convenience.
+/// Low-level API. Prefer [`UnixStreamExt::send_fds_all`] on streams. On a FreeBSD
+/// seqpacket socket this doesn't mark the end of a message, so messages can join,
+/// see [`seqpacket`].
 ///
 /// Unlike the convenience methods, this does not check the stream payload rule.
 /// On a stream, an empty payload returns `Ok(0)` and delivers no descriptors.
@@ -141,12 +156,12 @@ pub fn cmsg_sendmsg(
             "clear the receive buffer before building a send",
         ));
     }
-    cmsg::sendmsg_vectored(fd, iov, ancillary.buffer, ancillary.length)
+    cmsg::sendmsg_vectored(fd, iov, ancillary.buffer, ancillary.length, 0)
 }
 
 /// Receive data with ancillary control messages from a Unix socket.
 ///
-/// Low-level API. Prefer [`UnixStreamExt::recv_fds`] for convenience.
+/// Low-level API. Prefer [`UnixStreamExt::recv_fds_array`] for convenience.
 /// Previously unread descriptors are closed before attempting this receive,
 /// including when it returns an error. On success, use
 /// [`SocketAncillary::messages`] to drain the newly owned descriptors.
@@ -154,6 +169,44 @@ pub fn cmsg_sendmsg(
 /// On non-`MSG_CMSG_CLOEXEC` platforms, all received fds have `FD_CLOEXEC`
 /// set before this function returns. If that fails for any fd, every
 /// received fd is closed and the error is propagated.
+///
+/// Truncation is reported in [`RecvResult`], not as an error, so check it. This
+/// receives a header and a body into separate buffers:
+///
+/// ```
+/// use std::io::{ErrorKind, IoSlice, IoSliceMut};
+/// use std::os::fd::AsFd;
+/// use std::os::unix::net::UnixDatagram;
+/// use unix_ancillary::{cmsg_recvmsg, cmsg_sendmsg, AncillaryData, SocketAncillary};
+///
+/// # fn main() -> std::io::Result<()> {
+/// let (tx, rx) = UnixDatagram::pair()?;
+/// let mut storage = [0u8; 128];
+/// let mut ancillary = SocketAncillary::new(&mut storage);
+/// ancillary.add_fds(&[tx.as_fd()])?;
+/// let parts = [IoSlice::new(b"HDR:"), IoSlice::new(b"body")];
+/// cmsg_sendmsg(tx.as_fd(), &parts, &ancillary)?;
+///
+/// let (mut head, mut body) = ([0u8; 4], [0u8; 64]);
+/// let mut storage = [0u8; 128];
+/// let mut ancillary = SocketAncillary::new(&mut storage);
+/// let mut parts = [IoSliceMut::new(&mut head), IoSliceMut::new(&mut body)];
+/// let result = cmsg_recvmsg(rx.as_fd(), &mut parts, &mut ancillary)?;
+/// if result.truncated || result.data_truncated {
+///     return Err(ErrorKind::InvalidData.into());
+/// }
+/// for message in ancillary.messages() {
+///     if let AncillaryData::ScmRights(fds) = message {
+///         assert_eq!(fds.count(), 1);
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// On a Tokio socket, call this and [`cmsg_sendmsg`] inside the socket's
+/// `async_io`, for example
+/// `stream.async_io(Interest::READABLE, || cmsg_recvmsg(stream.as_fd(), ..))`.
 pub fn cmsg_recvmsg(
     fd: BorrowedFd<'_>,
     iov: &mut [io::IoSliceMut<'_>],
@@ -186,17 +239,26 @@ fn recv_into_ancillary(
     ancillary.clear();
     ancillary.receive_mode = true;
     let result = cmsg::recvmsg_raw(fd, iov, ancillary.buffer, extra_flags)?;
+    let received = &mut ancillary.received;
     // SAFETY: this is fresh, kernel-produced recvmsg output, consumed once.
     // Establish ownership before fallible CLOEXEC processing so an error drops
     // every delivered descriptor, including those not yet processed.
     unsafe {
-        ancillary::take_received_into(
-            &ancillary.buffer[..result.ancillary_len],
-            &mut ancillary.received,
-        );
+        ancillary::take_received(&ancillary.buffer[..result.ancillary_len], |message| {
+            received.push(message)
+        });
     }
-    if let Err(err) = platform::cloexec_received(&ancillary.received) {
-        ancillary.received.clear();
+    // Linux attaches blank credentials to the end of a stream. Nobody sent them,
+    // and their uid is whatever host root maps to here, so it can pass for root or
+    // another real user. An empty message on another socket type is a real one.
+    if result.bytes_read == 0
+        && received.iter().any(|m| m.is_credentials_without_pid())
+        && cmsg::is_stream(fd)
+    {
+        received.retain(|m| !m.is_credentials_without_pid());
+    }
+    if let Err(err) = platform::cloexec_received(received.iter().flat_map(|m| m.fds())) {
+        received.clear();
         return Err(err);
     }
     ancillary.length = result.ancillary_len;
@@ -207,3 +269,11 @@ fn recv_into_ancillary(
         data_truncated: result.data_truncated,
     })
 }
+
+// Compile the examples in the Markdown files as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}
+#[cfg(doctest)]
+#[doc = include_str!("../MIGRATION.md")]
+mod migration {}

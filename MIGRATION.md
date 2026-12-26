@@ -1,52 +1,154 @@
-# Migrating to 0.6.0
+# Migration guide
 
-0.6.0 repairs the safe low-level ancillary API and
-retains the high-level blocking and Tokio FD-passing call shapes.
+Start at the version you are leaving and work up the page to "From 0.6".
 
-## From unix-ancillary 0.5
+## From raw libc or sendfd
 
-`SocketAncillary::messages` now requires `&mut self` and drains received
-messages. A second call returns no previous messages. Dropping a message
-iterator or a `ScmRights` iterator closes descriptors it has not yielded.
-Dropping, clearing, or receiving again into the buffer closes unread descriptors.
-Even a failed receive replaces the previous message state with an empty state.
+Pass anything that is `AsFd`, and get `OwnedFd` back. Remove your manual `close`
+calls.
 
 ```rust
-use std::io::IoSliceMut;
-use std::os::fd::AsFd;
+use std::fs::File;
 use std::os::unix::net::UnixStream;
-use unix_ancillary::{cmsg_recvmsg, AncillaryData, SocketAncillary};
+use unix_ancillary::UnixStreamExt;
 
-fn receive(socket: &UnixStream) -> std::io::Result<Vec<std::os::fd::OwnedFd>> {
-    let mut bytes = [0u8; 1];
-    let mut storage = [0u8; 128];
-    let mut ancillary = SocketAncillary::new(&mut storage);
-    let result = cmsg_recvmsg(socket.as_fd(), &mut [IoSliceMut::new(&mut bytes)], &mut ancillary)?;
-    if result.truncated || result.data_truncated {
-        // All delivered descriptors close on return, even without iteration.
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "truncated message"));
-    }
-    let mut fds = Vec::new();
-    for message in ancillary.messages() {
-        match message {
-            AncillaryData::ScmRights(rights) => fds.extend(rights),
-            _ => {} // Non-exhaustive; include other kinds your protocol accepts.
-        }
-    }
-    Ok(fds)
+fn transfer(tx: &UnixStream, rx: &UnixStream, file: &File) -> std::io::Result<File> {
+    tx.send_fds_all(b"F", &[file])?;
+    let mut marker = [0u8; 1];
+    let (_, [received]) = rx.recv_fds_array(&mut marker)?;
+    Ok(File::from(received))
 }
 ```
 
-`add_fds` now ties descriptor borrows to the ancillary object's lifetime.
-Keep the original files alive until the send buffer is dropped. Drop and
-reconstruct the buffer to release that compile-time lifetime constraint;
-`clear` resets its contents but cannot shorten the type's lifetime.
+A stream is still a byte stream, so keep your framing. If you don't trust the
+peer, check what kind of file you received.
+
+## From 0.6
+
+0.7 removes methods that overlapped. Each removed call is a compile error:
+
+| 0.6 | 0.7 |
+|---|---|
+| `recv_fds::<1>()` | `recv_fds_into::<1>(&mut buf)`, or `recv_fds_array` for an exact number |
+| `recv_fds_exact::<N>()`, `recv_fds_exact_into::<N>(&mut buf)` | `recv_fds_array::<N>(&mut buf)` |
+| `ReceivedFds { data, fds, .. }` | `(n, fds)`, with the bytes in `buf[..n]` |
+| `ReceivedFds::surplus_closed` | No exact count. Ask `recv_fds_into` for one more than you accept to notice extras |
+| `send_fds_vectored`, `recv_fds_vectored` | `cmsg_sendmsg`, `cmsg_recvmsg` |
+| `seqpacket::tokio::recv_fds_into::<N, _>` | `seqpacket::tokio::recv_fds_into::<N>` |
+
+For example:
+
+```rust,ignore
+// 0.6
+let recv = rx.recv_fds::<1>()?;
+let file = File::from(recv.fds.into_iter().next().unwrap());
+```
 
 ```rust
-use std::io::IoSlice;
-use std::os::fd::AsFd;
+// 0.7: an array instead of a `Vec`, and your own buffer
+use std::{fs::File, os::unix::net::UnixStream};
+use unix_ancillary::UnixStreamExt;
+
+fn receive(rx: &UnixStream) -> std::io::Result<(Vec<u8>, File)> {
+    let mut buf = [0u8; 4096];
+    let (n, [fd]) = rx.recv_fds_array(&mut buf)?;
+    Ok((buf[..n].to_vec(), File::from(fd)))
+}
+```
+
+`recv_fds` used a 4 KiB buffer on streams and 64 KiB on the others. Pick a size
+that fits your largest message: a datagram that doesn't fit is an error.
+
+The vectored methods did some checks that `cmsg_sendmsg` and `cmsg_recvmsg` leave
+to you. The [`cmsg_recvmsg`](https://docs.rs/unix-ancillary/latest/unix_ancillary/fn.cmsg_recvmsg.html)
+docs have a full example.
+
+- Size the control buffer for the most descriptors you accept, plus credentials if
+  you turned them on. The old methods always made room for the Linux maximum.
+- Count the descriptors you get. The buffer can hold more than you sized it for,
+  and `recv_fds_vectored::<N>` closed those beyond `N`.
+- Check `truncated` and `data_truncated` after a receive. They are not errors.
+- On a stream, send at least one byte with descriptors. Otherwise nothing is sent
+  and you get `Ok(0)`.
+- On Tokio, make the call inside the socket's `async_io`, as shown below.
+
+These replace `send_fds_vectored(parts, &[file])` and
+`recv_fds_vectored::<1>(parts)`:
+
+```rust
+use std::io::{ErrorKind, IoSlice, IoSliceMut, Result};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use unix_ancillary::{cmsg_sendmsg, SocketAncillary};
+use unix_ancillary::{cmsg_recvmsg, cmsg_sendmsg, AncillaryData, SocketAncillary};
+
+fn send(tx: &UnixStream, parts: &[IoSlice], file: &std::fs::File) -> Result<usize> {
+    let mut storage = [0u8; 128];
+    let mut ancillary = SocketAncillary::new(&mut storage);
+    ancillary.add_fds(&[file.as_fd()])?;
+    cmsg_sendmsg(tx.as_fd(), parts, &ancillary)
+}
+
+fn receive(rx: &UnixStream, parts: &mut [IoSliceMut]) -> Result<(usize, Vec<OwnedFd>)> {
+    let mut storage = [0u8; 128];
+    let mut ancillary = SocketAncillary::new(&mut storage);
+    let result = cmsg_recvmsg(rx.as_fd(), parts, &mut ancillary)?;
+    if result.truncated || result.data_truncated {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut fds = Vec::new();
+    for message in ancillary.messages() {
+        if let AncillaryData::ScmRights(rights) = message {
+            fds.extend(rights);
+        }
+    }
+    fds.truncate(1); // closes any extras
+    Ok((result.bytes_read, fds))
+}
+```
+
+On Tokio, replace the `cmsg_recvmsg` line and keep the rest:
+
+```rust,ignore
+let result = rx
+    .async_io(Interest::READABLE, || {
+        cmsg_recvmsg(rx.as_fd(), parts, &mut ancillary)
+    })
+    .await?;
+```
+
+Also changed:
+
+- `recv_fds_array` reports a closed stream or seqpacket peer as `UnexpectedEof`.
+  `recv_fds_exact` used `InvalidData`.
+  `recv_fds` returned an empty result, and `recv_fds_into` still does.
+- `send_fds_all` returns `SendAllError`. `?` still works in a function that
+  returns `io::Result`. Add `.map_err(std::io::Error::from)` if your error type
+  only converts from `io::Error`, or if the call is the last expression of a
+  function or async block that should give an `io::Result`.
+- If you use `anyhow` or `Box<dyn Error>` and downcast to `io::Error`, this one
+  still compiles but stops matching. Convert it the same way first.
+- The extension traits are sealed, so you can't implement them for your own types.
+
+## From 0.5
+
+If you only call `send_fds` and the `recv_fds` methods, one error
+changed: when descriptors are truncated you now get `InvalidData`, not `Other`.
+Update any code that matches on `Other`.
+
+The low-level API changed more, to fix safety bugs:
+
+- `SocketAncillary::messages` takes `&mut self` and yields each message once.
+  Descriptors you don't take are closed.
+- `add_fds` borrows the descriptors until the buffer is dropped, so keep the
+  files alive that long. `clear` does not end the borrow.
+- A receive buffer can't be sent until cleared. To forward descriptors, collect
+  them into a `Vec<OwnedFd>` and add them to a new buffer.
+
+```rust
+use std::io::{IoSlice, IoSliceMut};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use unix_ancillary::{cmsg_recvmsg, cmsg_sendmsg, AncillaryData, SocketAncillary};
 
 fn send(socket: &UnixStream, file: &std::fs::File) -> std::io::Result<usize> {
     let mut storage = [0u8; 128];
@@ -54,66 +156,33 @@ fn send(socket: &UnixStream, file: &std::fs::File) -> std::io::Result<usize> {
     ancillary.add_fds(&[file.as_fd()]).unwrap();
     cmsg_sendmsg(socket.as_fd(), &[IoSlice::new(b"F")], &ancillary)
 }
-```
 
-Send buffers no longer yield `OwnedFd` through `messages`. To forward received
-descriptors, drain them into a `Vec<OwnedFd>`, then construct a separate send
-buffer borrowing those descriptors. Calling `cmsg_sendmsg` on a receive buffer
-returns `InvalidInput`; `add_fds`/`add_credentials` also reject a receive buffer
-until it is cleared.
-
-Ancillary truncation in convenience receives now returns `InvalidData` instead
-of `Other`. Every delivered descriptor closes on the error. Low-level receives
-continue returning their truncation flags. Linux/Android convenience receives
-reserve additional space for automatically supplied credentials.
-
-## From raw libc or sendfd
-
-Replace raw descriptor arrays and manual closing with `AsFd` inputs and
-`OwnedFd` outputs. For a dedicated one-byte, one-FD exchange:
-
-```rust
-use std::os::unix::net::UnixStream;
-use unix_ancillary::UnixStreamExt;
-
-fn transfer(tx: &UnixStream, rx: &UnixStream, file: &std::fs::File)
-    -> std::io::Result<std::os::fd::OwnedFd>
-{
-    tx.send_fds_all(b"F", &[file])?;
-    let mut marker = [0u8; 1];
-    let (n, mut fds) = rx.recv_fds_exact_into::<1>(&mut marker)?;
-    if n != 1 || marker != *b"F" {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid marker"));
+fn receive(socket: &UnixStream) -> std::io::Result<Vec<OwnedFd>> {
+    let mut bytes = [0u8; 1];
+    let mut storage = [0u8; 128];
+    let mut ancillary = SocketAncillary::new(&mut storage);
+    let result = cmsg_recvmsg(socket.as_fd(), &mut [IoSliceMut::new(&mut bytes)], &mut ancillary)?;
+    if result.truncated || result.data_truncated {
+        // Returning closes every descriptor that did arrive.
+        return Err(std::io::ErrorKind::InvalidData.into());
     }
-    Ok(fds.pop().expect("exact receive returned one fd"))
+    let mut fds = Vec::new();
+    for message in ancillary.messages() {
+        if let AncillaryData::ScmRights(rights) = message {
+            fds.extend(rights);
+        }
+    }
+    Ok(fds)
 }
 ```
 
-Use `File::from(fd)`, `UnixStream::from(fd)`, or another `From<OwnedFd>`
-implementation to take ownership of the received resource. Do not additionally
-close the raw descriptor. An FD can refer to an unexpected resource; validate
-its type and protocol role when the peer is not trusted.
+## From 0.4
 
-A stream is still a byte stream. `recv_fds_exact` validates one receive's count;
-it does not read a complete frame. If `send_fds_all` errors or is cancelled,
-descriptors and a prefix may already have arrived. Do not retry the whole send
-with the same descriptors. Coordinate concurrent writers and recover through
-your protocol, commonly by discarding the connection.
+- Add a wildcard arm when you match on `AncillaryData`.
 
-If the project already uses rustix ancillary buffers, consider keeping that
-integration: it also offers owned descriptors and more low-level control.
+## From 0.3
 
-## From 0.3 or 0.4
-
-The 0.5 `AncillaryData` enum is non-exhaustive; add a wildcard to matches.
-0.4 introduced strict receive-count methods, complete stream sends, and errors
-for datagram payload truncation. Low-level `RecvResult` is non-exhaustive and
-has `data_truncated`. These changes do not add stream message boundaries.
-
-## Validation in your application
-
-Run your actual handoff against the new version, including surplus descriptors,
-truncation, early returns, and child exit. `cargo run --example multiprocess`
-demonstrates a separate child receiving a read-only file. The
-`dep_api_check` example preserves the blocking call shapes used by
-runner-systemd-nspawn; it is not a full build of that downstream application.
+- A stream send with descriptors needs at least one payload byte.
+- A datagram that doesn't fit your buffer is `InvalidData`. It used to be cut
+  short without an error.
+- `RecvResult` is non-exhaustive, so you can't build or fully destructure it.

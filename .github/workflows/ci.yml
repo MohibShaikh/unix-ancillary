@@ -38,10 +38,37 @@ jobs:
         run: cargo check --manifest-path fuzz/Cargo.toml --locked
       - name: Verify multiprocess handoff
         run: cargo run --quiet --example multiprocess
+      - name: Verify sealed snapshot example
+        run: cargo run --quiet --example sealed_snapshot
+      - name: Verify framed example
+        run: cargo run --quiet --example framed
+      - name: Verify resume example
+        run: cargo run --quiet --example resume_send
+      - name: Verify seqpacket example
+        run: cargo run --quiet --example seqpacket
+      - name: Verify credentials example
+        run: cargo run --quiet --example credentials
+      - name: Verify privilege separation example
+        run: cargo run --quiet --example privsep
       - name: Verify downstream API compatibility
         run: cargo run --quiet --example dep_api_check
-      - name: Verify read-only capability example
-        run: cargo run --quiet --example agent_sandbox --features tokio
+      - name: Verify framed Tokio example
+        run: cargo run --quiet --example framed_tokio --features tokio
+
+  freebsd:
+    name: test (FreeBSD 15.1)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: "15.1"
+          usesh: true
+          copyback: false
+          prepare: pkg install -y rust
+          run: cargo test --all-features --no-fail-fast
 
   msrv:
     name: msrv (1.75)

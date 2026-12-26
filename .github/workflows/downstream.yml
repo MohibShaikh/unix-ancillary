@@ -21,6 +21,14 @@ jobs:
           git -C "$RUNNER_TEMP/softnet" checkout "$SOFTNET_COMMIT"
       - name: Run its tests against this checkout
         working-directory: ${{ runner.temp }}/softnet
+        # A path dependency works whatever version this checkout has. A `patch`
+        # is ignored, with only a warning, when Cargo.lock pins another version.
         run: |
           rustup toolchain install nightly --profile minimal
-          cargo test --no-fail-fast --config "patch.crates-io.unix-ancillary.path=\"$GITHUB_WORKSPACE\""
+          sed -i '' -E "s|^unix-ancillary = \{ version = \"[^\"]+\"|unix-ancillary = { path = \"$GITHUB_WORKSPACE\"|" Cargo.toml
+          # 0.7: one test ends an async block with `send_fds_all`, so its error
+          # needs converting. Drop this once softnet has moved to 0.7.
+          perl -0pi -e 's/(send_fds_all\(b"attached.*?\.await)\n/$1.map_err(std::io::Error::from)\n/s' lib/control_transport_test.rs
+          cargo tree -i unix-ancillary | tee tree.txt
+          grep -F "($GITHUB_WORKSPACE)" tree.txt
+          cargo test --no-fail-fast

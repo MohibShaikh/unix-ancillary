@@ -13,11 +13,11 @@ fn send_recv_single_fd() {
 
     tx.send_fds(b"msg", &[&file]).unwrap();
 
-    let recv = rx.recv_fds::<1>().unwrap();
-    assert_eq!(&recv.data[..], b"msg");
-    assert_eq!(recv.fds.len(), 1);
+    let mut buf = [0u8; 16];
+    let (n, [received]) = rx.recv_fds_array(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"msg");
 
-    let mut received_file: std::fs::File = recv.fds.into_iter().next().unwrap().into();
+    let mut received_file = std::fs::File::from(received);
     use std::io::Seek;
     received_file.seek(std::io::SeekFrom::Start(0)).unwrap();
     let mut contents = String::new();
@@ -35,9 +35,10 @@ fn send_recv_multiple_fds() {
 
     tx.send_fds(b"multi", &[&f1, &f2, &f3]).unwrap();
 
-    let recv = rx.recv_fds::<3>().unwrap();
-    assert_eq!(&recv.data[..], b"multi");
-    assert_eq!(recv.fds.len(), 3);
+    let mut buf = [0u8; 16];
+    let (n, fds) = rx.recv_fds_into::<3>(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"multi");
+    assert_eq!(fds.len(), 3);
 }
 
 #[test]
@@ -49,9 +50,8 @@ fn owned_fd_closes_on_drop() {
     tx.send_fds(b"x", &[&passed]).unwrap();
     drop(passed);
 
-    let recv = rx.recv_fds::<1>().unwrap();
-    assert_eq!(recv.fds.len(), 1);
-    drop(recv);
+    let (_, [received]) = rx.recv_fds_array(&mut [0u8; 1]).unwrap();
+    drop(received);
 
     let mut byte = [0u8; 1];
     assert_eq!(
@@ -181,9 +181,9 @@ fn send_fds_all_transfers_payload_and_descriptor() {
 
     let sender = std::thread::spawn(move || tx.send_fds_all(&payload, &[&file]).unwrap());
 
-    let first = rx.recv_fds::<1>().unwrap();
-    assert_eq!(first.fds.len(), 1);
-    let mut received = first.data;
+    let mut buf = [0u8; 4096];
+    let (n, [_fd]) = rx.recv_fds_array(&mut buf).unwrap();
+    let mut received = buf[..n].to_vec();
     while received.len() < 128 * 1024 {
         let mut buf = [0u8; 8192];
         let n = std::io::Read::read(&mut &rx, &mut buf).unwrap();
@@ -225,9 +225,7 @@ fn partial_first_send_delivers_exactly_one_descriptor() {
     // Drain with recvmsg, never a plain read: the kernel silently closes
     // descriptors delivered to a read() with no control buffer, so a
     // retransmission would be invisible.
-    let first = rx.recv_fds::<8>().unwrap();
-    let mut seen_fds = first.fds.len();
-    let mut total = first.data.len();
+    let (mut seen_fds, mut total) = (0, 0);
     while total < SIZE {
         let mut buf = [0u8; 8192];
         let (n, extra) = rx.recv_fds_into::<8>(&mut buf).unwrap();
@@ -252,52 +250,6 @@ fn datagram_payload_truncation_is_an_error() {
 
     let err = rx.recv_fds_into::<0>(&mut small).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-}
-
-#[test]
-fn recv_exact_accepts_exact_count() {
-    let (tx, rx) = UnixStream::pair().unwrap();
-    let first = tempfile::tempfile().unwrap();
-    let second = tempfile::tempfile().unwrap();
-    tx.send_fds(b"two", &[&first, &second]).unwrap();
-
-    let received = rx.recv_fds_exact::<2>().unwrap();
-    assert_eq!(received.data, b"two");
-    assert_eq!(received.fds.len(), 2);
-}
-
-#[test]
-fn recv_exact_rejects_too_few() {
-    let (tx, rx) = UnixStream::pair().unwrap();
-    let file = tempfile::tempfile().unwrap();
-    tx.send_fds(b"one", &[&file]).unwrap();
-
-    let err = rx.recv_fds_exact::<2>().unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-}
-
-#[test]
-fn recv_exact_rejects_too_many() {
-    let (tx, rx) = UnixStream::pair().unwrap();
-    let first = tempfile::tempfile().unwrap();
-    let second = tempfile::tempfile().unwrap();
-    let third = tempfile::tempfile().unwrap();
-    tx.send_fds(b"three", &[&first, &second, &third]).unwrap();
-
-    let err = rx.recv_fds_exact::<2>().unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-}
-
-#[test]
-fn recv_exact_datagram_accepts_exact_count() {
-    let (tx, rx) = UnixDatagram::pair().unwrap();
-    let first = tempfile::tempfile().unwrap();
-    let second = tempfile::tempfile().unwrap();
-    tx.send_fds(b"dg", &[&first, &second]).unwrap();
-
-    let received = rx.recv_fds_exact::<2>().unwrap();
-    assert_eq!(received.data, b"dg");
-    assert_eq!(received.fds.len(), 2);
 }
 
 #[test]

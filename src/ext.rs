@@ -1,55 +1,179 @@
+use std::fmt;
 use std::io;
 use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 
-use crate::ancillary::{with_control, SocketAncillary};
+use crate::ancillary::{with_control, AncillaryError, SocketAncillary};
 use crate::cmsg;
 use crate::platform;
 
-pub(crate) const DEFAULT_STREAM_BUF: usize = 4096;
-pub(crate) const DEFAULT_DATAGRAM_BUF: usize = 65536;
-
-/// Descriptor-count policy for a receive. Up-to keeps the first `N` and
-/// closes the surplus; exact errors unless the peer sent exactly `N`.
-#[derive(Clone, Copy)]
-pub(crate) enum CountMode {
-    UpTo(usize),
-    Exact(usize),
+/// Keeps the extension traits closed, so adding a method doesn't break
+/// implementors.
+pub(crate) mod sealed {
+    pub trait Sealed {}
+    impl Sealed for std::os::unix::net::UnixStream {}
+    impl Sealed for std::os::unix::net::UnixDatagram {}
+    #[cfg(feature = "tokio")]
+    impl Sealed for tokio::net::UnixStream {}
+    #[cfg(feature = "tokio")]
+    impl Sealed for tokio::net::UnixDatagram {}
 }
 
-impl CountMode {
-    fn count(self) -> usize {
-        match self {
-            CountMode::UpTo(n) | CountMode::Exact(n) => n,
-        }
+/// An empty descriptor list, for sending bytes alone.
+///
+/// A plain `&[]` doesn't compile there, because its type is unknown.
+pub const NO_FDS: &[BorrowedFd<'static>] = &[];
+
+/// `send_fds_all` failed, possibly after sending something.
+///
+/// The descriptors go out with the first bytes. What to do depends on the error:
+///
+/// - **`WouldBlock`**, from a non-blocking socket or a write timeout. If
+///   [`bytes_sent`] is 0, nothing was sent, so retry the same call. Otherwise the
+///   descriptors went too, so finish without them:
+///   `send_fds_all(&data[sent..], NO_FDS)`. That can fail partway as well, so keep
+///   adding its `bytes_sent` to `sent`. Don't finish with `write_all`, which
+///   doesn't say how far it got.
+/// - **`BrokenPipe` or `ConnectionReset`.** The peer closed, so the connection is
+///   finished. It may have received the descriptors first. macOS and the BSDs can
+///   report 0 bytes even then, so don't rely on the count to decide whether to send
+///   them to someone else.
+/// - **Anything else.** If `bytes_sent` is 0, nothing was sent.
+///
+/// ```
+/// use std::io::{ErrorKind, Result};
+/// use std::os::fd::AsFd;
+/// use std::os::unix::net::UnixStream;
+/// use unix_ancillary::{UnixStreamExt, NO_FDS};
+///
+/// /// Send everything on a non-blocking socket, calling `wait` when it is full.
+/// fn send(tx: &UnixStream, data: &[u8], fds: &[impl AsFd], wait: impl Fn()) -> Result<()> {
+///     let mut sent = 0;
+///     loop {
+///         let result = match sent {
+///             0 => tx.send_fds_all(data, fds),
+///             _ => tx.send_fds_all(&data[sent..], NO_FDS),
+///         };
+///         match result {
+///             Err(err) if err.kind() == ErrorKind::WouldBlock => sent += err.bytes_sent(),
+///             other => return Ok(other?),
+///         }
+///         wait();
+///     }
+/// }
+/// # let (tx, rx) = UnixStream::pair()?;
+/// # tx.set_nonblocking(true)?;
+/// # let data = vec![7u8; 1 << 20];
+/// # let reader = std::thread::spawn(move || {
+/// #     let (mut total, mut fds, mut buf) = (0, 0, [0u8; 4096]);
+/// #     while total < 1 << 20 {
+/// #         let (n, more) = rx.recv_fds_into::<2>(&mut buf).unwrap();
+/// #         total += n;
+/// #         fds += more.len();
+/// #     }
+/// #     fds
+/// # });
+/// # send(&tx, &data, &[&tx], std::thread::yield_now)?;
+/// # assert_eq!(reader.join().unwrap(), 1);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+///
+/// `?` converts this into the underlying [`io::Error`] in functions that return
+/// [`io::Result`].
+///
+/// [`bytes_sent`]: Self::bytes_sent
+#[derive(Debug)]
+pub struct SendAllError {
+    error: io::Error,
+    bytes_sent: usize,
+}
+
+impl SendAllError {
+    /// How many payload bytes the kernel said it accepted before the error. This
+    /// can be too low if the peer closed, see [`SendAllError`].
+    pub fn bytes_sent(&self) -> usize {
+        self.bytes_sent
+    }
+
+    /// The underlying error.
+    pub fn io_error(&self) -> &io::Error {
+        &self.error
+    }
+
+    /// The kind of the underlying error.
+    pub fn kind(&self) -> io::ErrorKind {
+        self.error.kind()
     }
 }
 
-/// Result of a successful `recv_fds` call.
-///
-/// Truncation is a hard error in the high-level API: if you observe a
-/// successful `Ok(ReceivedFds)`, every fd the kernel deposited has been
-/// accounted for. Surplus fds beyond the caller's requested `N` are closed
-/// automatically before this struct is returned.
-///
-/// Payload truncation is not reported here: stream sockets never truncate,
-/// and the datagram methods fail with `InvalidData` rather than returning a
-/// short payload. Use [`crate::cmsg_recvmsg`] and read
-/// [`crate::RecvResult::data_truncated`] to inspect a truncated datagram.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct ReceivedFds {
-    /// Application data bytes received.
-    pub data: Vec<u8>,
-    /// File descriptors received, capped at `N`. Each `OwnedFd` is closed on
-    /// drop.
-    pub fds: Vec<OwnedFd>,
-    /// Descriptors the peer sent beyond `N`, already closed.
-    pub surplus_closed: usize,
+impl fmt::Display for SendAllError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "send failed after {} bytes: {}",
+            self.bytes_sent, self.error
+        )
+    }
 }
 
-pub(crate) fn validate_stream_send(data: &[u8], fd_count: usize) -> io::Result<()> {
-    if data.is_empty() && fd_count != 0 {
+impl std::error::Error for SendAllError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+impl From<SendAllError> for io::Error {
+    fn from(err: SendAllError) -> Self {
+        err.error
+    }
+}
+
+/// Progress of a `send_fds_all`, shared by the blocking and async loops.
+pub(crate) struct SendAll<'a, F> {
+    data: &'a [u8],
+    fds: &'a [F],
+    sent: usize,
+}
+
+impl<'a, F: AsFd> SendAll<'a, F> {
+    pub(crate) fn new(data: &'a [u8], fds: &'a [F]) -> Result<Self, SendAllError> {
+        check_stream_send(data, fds).map_err(|error| SendAllError {
+            error,
+            bytes_sent: 0,
+        })?;
+        Ok(Self { data, fds, sent: 0 })
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.sent == self.data.len()
+    }
+
+    pub(crate) fn send(&self, fd: BorrowedFd<'_>) -> io::Result<usize> {
+        // Once any byte is out the descriptors are too, so never attach them again.
+        let fds = if self.sent == 0 { self.fds } else { &[] };
+        send(fd, &self.data[self.sent..], fds)
+    }
+
+    pub(crate) fn advance(&mut self, result: io::Result<usize>) -> Result<(), SendAllError> {
+        let error = match result {
+            Ok(0) => io::Error::new(io::ErrorKind::WriteZero, "socket accepted no bytes"),
+            Ok(n) => {
+                self.sent += n;
+                return Ok(());
+            }
+            Err(err) => err,
+        };
+        Err(SendAllError {
+            error,
+            bytes_sent: self.sent,
+        })
+    }
+}
+
+/// A stream carries descriptors only alongside a payload byte. Checked before
+/// waiting for the socket, so the async forms can't wait forever on a bad call.
+pub(crate) fn check_stream_send<F>(data: &[u8], fds: &[F]) -> io::Result<()> {
+    if data.is_empty() && !fds.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "SCM_RIGHTS over a Unix stream requires at least one payload byte",
@@ -58,389 +182,267 @@ pub(crate) fn validate_stream_send(data: &[u8], fd_count: usize) -> io::Result<(
     Ok(())
 }
 
-pub(crate) fn send_fds_impl<F: AsFd>(
+/// One `sendmsg` with `data` and `fds`.
+pub(crate) fn send<F: AsFd>(fd: BorrowedFd<'_>, data: &[u8], fds: &[F]) -> io::Result<usize> {
+    send_with_flags(fd, data, fds, 0)
+}
+
+pub(crate) fn send_with_flags<F: AsFd>(
     fd: BorrowedFd<'_>,
     data: &[u8],
     fds: &[F],
+    flags: libc::c_int,
 ) -> io::Result<usize> {
-    send_fds_vectored_impl(fd, &[io::IoSlice::new(data)], fds)
-}
-
-pub(crate) fn send_fds_vectored_impl<F: AsFd>(
-    fd: BorrowedFd<'_>,
-    iov: &[io::IoSlice<'_>],
-    fds: &[F],
-) -> io::Result<usize> {
+    let iov = [io::IoSlice::new(data)];
     // No descriptors: send no control message, not an empty SCM_RIGHTS header.
     if fds.is_empty() {
-        return cmsg::sendmsg_vectored(fd, iov, &[], 0);
+        return cmsg::sendmsg_vectored(fd, &iov, &[], 0, flags);
     }
-    with_control(SocketAncillary::buffer_size_for_rights(fds.len()), |buf| {
+    let size = SocketAncillary::checked_buffer_size_for_rights(fds.len()).ok_or(AncillaryError)?;
+    with_control(size, |buf| {
         let mut ancillary = SocketAncillary::new(buf);
         ancillary.add_rights(fds.iter().map(|f| f.as_fd().as_raw_fd()))?;
-        cmsg::sendmsg_vectored(fd, iov, ancillary.buffer, ancillary.length)
+        cmsg::sendmsg_vectored(fd, &iov, ancillary.buffer, ancillary.length, flags)
     })
 }
 
-/// Total payload bytes across the iovecs, for the stream empty-payload rule.
-pub(crate) fn iov_len(iov: &[io::IoSlice<'_>]) -> usize {
-    iov.iter().map(|s| s.len()).sum()
-}
-
-/// Receive into `data_buf`, capping fds returned to the caller at `N`.
-///
-/// The ancillary budget covers Linux's 253-fd limit plus automatic credentials,
-/// macOS's 254-fd limit, BSD's 253-fd floor, and `253..=1000` on other targets.
-/// Any reported truncation is an error, closing all delivered descriptors.
-pub(crate) fn recv_fds_into_impl(
+/// Receive up to `N` descriptors, closing any others.
+pub(crate) fn recv_into<const N: usize>(
     fd: BorrowedFd<'_>,
     data_buf: &mut [u8],
-    mode: CountMode,
 ) -> io::Result<(usize, Vec<OwnedFd>)> {
-    let mut iov = [io::IoSliceMut::new(data_buf)];
-    recv_fds_into_vectored_impl(fd, &mut iov, mode)
-}
-
-pub(crate) fn recv_fds_into_vectored_impl(
-    fd: BorrowedFd<'_>,
-    iov: &mut [io::IoSliceMut<'_>],
-    mode: CountMode,
-) -> io::Result<(usize, Vec<OwnedFd>)> {
-    let (bytes_read, fds, _) = recv_core(fd, iov, mode)?;
+    let (bytes_read, mut fds) = recv(fd, data_buf, N)?;
+    fds.truncate(N);
     Ok((bytes_read, fds))
 }
 
-/// Receive into `data_buf` and move it into a [`ReceivedFds`]. On error,
-/// including `WouldBlock`, `data_buf` stays in place for a retry.
-pub(crate) fn recv_owned_impl(
+/// Receive exactly `N` descriptors. `can_close` says whether an empty receive
+/// means the peer closed. On a datagram socket it never does.
+pub(crate) fn recv_array<const N: usize>(
     fd: BorrowedFd<'_>,
-    data_buf: &mut Vec<u8>,
-    mode: CountMode,
-) -> io::Result<ReceivedFds> {
-    let mut iov = [io::IoSliceMut::new(data_buf)];
-    let (bytes_read, fds, surplus_closed) = recv_core(fd, &mut iov, mode)?;
-    let mut data = std::mem::take(data_buf);
-    data.truncate(bytes_read);
-    Ok(ReceivedFds {
-        data,
-        fds,
-        surplus_closed,
-    })
+    data_buf: &mut [u8],
+    can_close: bool,
+) -> io::Result<(usize, [OwnedFd; N])> {
+    let (bytes_read, fds) = recv(fd, data_buf, N)?;
+    if can_close && N > 0 && bytes_read == 0 && fds.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "peer closed the connection",
+        ));
+    }
+    // On a mismatch the `Vec` comes back in the error and closes the whole batch.
+    let fds = fds.try_into().map_err(|fds: Vec<OwnedFd>| {
+        invalid_data(format!(
+            "expected exactly {N} file descriptors, received {}",
+            fds.len()
+        ))
+    })?;
+    Ok((bytes_read, fds))
 }
 
-/// Returns `(bytes_read, fds, surplus_closed)`.
-fn recv_core(
+fn invalid_data(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+/// One `recvmsg`, returning every descriptor that arrived, which can be more
+/// than `wanted`. Truncation is an error and closes them all.
+fn recv(
     fd: BorrowedFd<'_>,
-    iov: &mut [io::IoSliceMut<'_>],
-    mode: CountMode,
-) -> io::Result<(usize, Vec<OwnedFd>, usize)> {
-    let cap = platform::recv_budget(mode.count());
-    let size = SocketAncillary::checked_buffer_size_for_rights(cap).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "ancillary buffer size overflow",
-        )
-    })?;
+    data_buf: &mut [u8],
+    wanted: usize,
+) -> io::Result<(usize, Vec<OwnedFd>)> {
+    let size = SocketAncillary::buffer_size_for_rights(platform::recv_budget(wanted));
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    let size = size
-        .checked_add(SocketAncillary::buffer_size_for_credentials())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "ancillary buffer size overflow",
-            )
-        })?;
+    let size = size + SocketAncillary::buffer_size_for_credentials();
 
-    let (result, mut fds) = with_control(size, |buf| cmsg::recv_fds(fd, iov, buf))?;
-
+    let mut iov = [io::IoSliceMut::new(data_buf)];
+    let (result, fds) = with_control(size, |buf| cmsg::recv_fds(fd, &mut iov, buf))?;
     if result.ancillary_truncated {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
+        return Err(invalid_data(
             "ancillary data truncated; discard the incomplete message",
         ));
     }
-
+    // Real streams never set MSG_TRUNC; datagram and seqpacket sockets do,
+    // including a seqpacket fd wrapped as `UnixStream`.
     if result.data_truncated {
-        // Real stream sockets never set MSG_TRUNC; datagram and seqpacket
-        // sockets (including a seqpacket fd wrapped as UnixStream) do when the
-        // message did not fit `iov`. Returning drops `fds`, closing everything
-        // received so process state stays clean. `cmsg_recvmsg` is the only
-        // path that reports the flag instead of failing.
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "datagram payload truncated before it fit the receive buffer",
+        return Err(invalid_data(
+            "message payload truncated before it fit the receive buffer",
         ));
     }
-
-    match mode {
-        CountMode::UpTo(n) => {
-            // Keep first n; truncate closes the surplus `OwnedFd`s.
-            let surplus = fds.len().saturating_sub(n);
-            fds.truncate(n);
-            Ok((result.bytes_read, fds, surplus))
-        }
-        CountMode::Exact(n) => {
-            if fds.len() != n {
-                // Returning drops `fds`, closing every received descriptor; the
-                // caller must not observe a partial set.
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "expected exactly {n} file descriptors, received {}",
-                        fds.len()
-                    ),
-                ));
-            }
-            Ok((result.bytes_read, fds, 0))
-        }
-    }
+    Ok((result.bytes_read, fds))
 }
 
-/// Extension trait for `UnixStream` adding fd-passing convenience methods.
-pub trait UnixStreamExt {
-    /// Send `data` plus borrowed file descriptors over the stream.
+/// Descriptor passing on [`UnixStream`].
+///
+/// Streams have no message boundaries: a receive can return part of one send, or
+/// data from several. This trait is sealed, so only this crate implements it.
+pub trait UnixStreamExt: sealed::Sealed {
+    /// Send all of `data`, with `fds` attached to the first bytes.
     ///
-    /// Caller retains ownership of the fds.
+    /// This is the one to use on a stream. You keep your descriptors. With descriptors,
+    /// `data` needs at least one byte.
     ///
-    /// Unix streams do not preserve send-call boundaries. A receive call may
-    /// return bytes or descriptors from multiple sends, or only part of one
-    /// send. Use a framed protocol when descriptor-to-message association
-    /// matters.
+    /// On an error, see [`SendAllError`] before you retry: the peer may already have
+    /// the descriptors.
     ///
-    /// Sending one or more descriptors requires at least one payload byte.
+    /// This can make several sends, so concurrent calls on one socket can mix their
+    /// bytes. Hold a lock around the whole call if threads or tasks share it.
+    fn send_fds_all(&self, data: &[u8], fds: &[impl AsFd]) -> Result<(), SendAllError>;
+
+    /// Make one `sendmsg` call and return how many bytes it accepted.
+    ///
+    /// It can accept only part of `data` and still deliver every descriptor, so send
+    /// the rest without them. [`send_fds_all`](Self::send_fds_all) does that for you.
     fn send_fds(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<usize>;
 
-    /// Send `data` plus borrowed file descriptors, completing the payload
-    /// even if the initial send accepts only part of it.
+    /// Receive exactly `N` descriptors. Returns `(bytes_read, fds)`.
     ///
-    /// The descriptors are attached to the first successful send and never
-    /// retransmitted. The remaining payload bytes are written with ordinary
-    /// signal-safe sends. Returns `WriteZero` if the socket accepts no
-    /// progress.
+    /// ```no_run
+    /// # use unix_ancillary::UnixStreamExt;
+    /// # let (_tx, rx) = std::os::unix::net::UnixStream::pair()?;
+    /// let mut buf = [0u8; 64];
+    /// let (n, [file]) = rx.recv_fds_array(&mut buf)?;
+    /// let file = std::fs::File::from(file);
+    /// # std::io::Result::Ok(())
+    /// ```
     ///
-    /// On a non-blocking socket, `WouldBlock` may be returned after the initial
-    /// send already delivered the descriptors and a payload prefix; do not
-    /// retry `send_fds_all`, or the descriptors would be sent twice. Use
-    /// [`send_fds`](Self::send_fds) and finish remaining bytes yourself, or use
-    /// the async trait on a Tokio socket.
-    fn send_fds_all(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<()>;
-
-    /// Send several payload buffers plus borrowed descriptors in one syscall.
+    /// Any other number is `InvalidData`. A closed peer is `UnexpectedEof`, or first
+    /// `ConnectionReset` if it left your data unread. An error closes every descriptor
+    /// received.
     ///
-    /// The descriptors ride the same `sendmsg` as the whole iovec, so a header
-    /// and a body go out without being copied into one buffer first. The
-    /// stream rule still applies: at least one payload byte across all of
-    /// `iov` when descriptors are present.
+    /// Drop the connection after `InvalidData`. Some bytes are gone, so you no longer
+    /// know where the next message starts.
     ///
-    /// There is no `send_fds_vectored_all`. Like [`send_fds`](Self::send_fds)
-    /// this is one `sendmsg`, so on a stream it can accept only part of the
-    /// payload while still delivering every descriptor. If you need the
-    /// completion loop, call this once and finish the remaining bytes
-    /// yourself, or use [`send_fds_all`](Self::send_fds_all) with a single
-    /// contiguous buffer.
-    fn send_fds_vectored(&self, iov: &[io::IoSlice<'_>], fds: &[impl AsFd]) -> io::Result<usize>;
-
-    /// Receive into several caller-supplied buffers, capping fds at `N`.
-    ///
-    /// Returns `(bytes_read, fds)`, filling `iov` in order.
-    fn recv_fds_vectored<const N: usize>(
-        &self,
-        iov: &mut [io::IoSliceMut<'_>],
-    ) -> io::Result<(usize, Vec<OwnedFd>)>;
-
-    /// Receive data and up to `N` file descriptors.
-    ///
-    /// Allocates a 4 KiB data buffer. Surplus fds beyond `N` are closed
-    /// automatically and counted in [`ReceivedFds::surplus_closed`]. Control
-    /// storage reserves room for many descriptors, but a peer can still
-    /// overflow it; that is reported as `InvalidData`.
-    fn recv_fds<const N: usize>(&self) -> io::Result<ReceivedFds>;
-
-    /// Like [`recv_fds`](Self::recv_fds) but writes data into a
-    /// caller-supplied buffer. Returns `(bytes_read, fds)`.
-    fn recv_fds_into<const N: usize>(
+    /// If `N` is 0 or `data_buf` is empty, a closed peer is not detected.
+    fn recv_fds_array<const N: usize>(
         &self,
         data_buf: &mut [u8],
-    ) -> io::Result<(usize, Vec<OwnedFd>)>;
+    ) -> io::Result<(usize, [OwnedFd; N])>;
 
-    /// Receive data and exactly `N` file descriptors.
+    /// Receive up to `N` descriptors and close any others without an error, so ask
+    /// for one more than you accept if you need to notice them. Returns
+    /// `(bytes_read, fds)`.
     ///
-    /// Like [`recv_fds`](Self::recv_fds), but errors with `InvalidData`
-    /// when the peer sends fewer or more than `N` descriptors. Surplus
-    /// descriptors are still closed before the error is returned, and the
-    /// bytes from that receive are discarded. A closed peer also counts as
-    /// receiving zero descriptors, so with `N > 0` end of stream is this same
-    /// error. Use [`recv_fds`](Self::recv_fds) to tell the two apart.
-    fn recv_fds_exact<const N: usize>(&self) -> io::Result<ReceivedFds>;
-
-    /// Like [`recv_fds_exact`](Self::recv_fds_exact) but writes data into a
-    /// caller-supplied buffer. Returns `(bytes_read, fds)`.
-    fn recv_fds_exact_into<const N: usize>(
+    /// ```no_run
+    /// # use unix_ancillary::UnixStreamExt;
+    /// # fn main() -> std::io::Result<()> {
+    /// # let (_tx, rx) = std::os::unix::net::UnixStream::pair()?;
+    /// let mut buf = [0u8; 64];
+    /// // Accept at most two, and notice a third.
+    /// let (n, fds) = rx.recv_fds_into::<3>(&mut buf)?;
+    /// if fds.len() > 2 {
+    ///     return Err(std::io::ErrorKind::InvalidData.into());
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// A closed peer returns no bytes and no descriptors, or first `ConnectionReset` if it left your
+    /// data unread.
+    ///
+    /// Drop the connection after `InvalidData`, which means descriptors were truncated.
+    /// Some bytes are gone, so you no longer know where the next message starts.
+    fn recv_fds_into<const N: usize>(
         &self,
         data_buf: &mut [u8],
     ) -> io::Result<(usize, Vec<OwnedFd>)>;
 }
 
 impl UnixStreamExt for UnixStream {
-    fn send_fds(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<usize> {
-        validate_stream_send(data, fds.len())?;
-        send_fds_impl(self.as_fd(), data, fds)
-    }
-
-    fn send_fds_vectored(&self, iov: &[io::IoSlice<'_>], fds: &[impl AsFd]) -> io::Result<usize> {
-        if !fds.is_empty() && iov_len(iov) == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "SCM_RIGHTS over a Unix stream requires at least one payload byte",
-            ));
-        }
-        send_fds_vectored_impl(self.as_fd(), iov, fds)
-    }
-
-    fn recv_fds_vectored<const N: usize>(
-        &self,
-        iov: &mut [io::IoSliceMut<'_>],
-    ) -> io::Result<(usize, Vec<OwnedFd>)> {
-        recv_fds_into_vectored_impl(self.as_fd(), iov, CountMode::UpTo(N))
-    }
-
-    fn send_fds_all(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<()> {
-        validate_stream_send(data, fds.len())?;
-        let mut sent = if fds.is_empty() {
-            0
-        } else {
-            let first = send_fds_impl(self.as_fd(), data, fds)?;
-            if first == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "failed to send fd payload byte",
-                ));
-            }
-            first
-        };
-        while sent < data.len() {
-            let n = cmsg::send_bytes(self.as_fd(), &data[sent..])?;
-            if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::WriteZero, "short write"));
-            }
-            sent += n;
+    fn send_fds_all(&self, data: &[u8], fds: &[impl AsFd]) -> Result<(), SendAllError> {
+        let mut progress = SendAll::new(data, fds)?;
+        while !progress.is_done() {
+            progress.advance(progress.send(self.as_fd()))?;
         }
         Ok(())
     }
 
-    fn recv_fds<const N: usize>(&self) -> io::Result<ReceivedFds> {
-        let mut data_buf = vec![0u8; DEFAULT_STREAM_BUF];
-        recv_owned_impl(self.as_fd(), &mut data_buf, CountMode::UpTo(N))
+    fn send_fds(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<usize> {
+        check_stream_send(data, fds)?;
+        send(self.as_fd(), data, fds)
+    }
+
+    fn recv_fds_array<const N: usize>(
+        &self,
+        data_buf: &mut [u8],
+    ) -> io::Result<(usize, [OwnedFd; N])> {
+        // With no room for bytes, reading none says nothing about the peer.
+        let can_close = !data_buf.is_empty();
+        recv_array(self.as_fd(), data_buf, can_close)
     }
 
     fn recv_fds_into<const N: usize>(
         &self,
         data_buf: &mut [u8],
     ) -> io::Result<(usize, Vec<OwnedFd>)> {
-        recv_fds_into_impl(self.as_fd(), data_buf, CountMode::UpTo(N))
-    }
-
-    fn recv_fds_exact<const N: usize>(&self) -> io::Result<ReceivedFds> {
-        let mut data_buf = vec![0u8; DEFAULT_STREAM_BUF];
-        recv_owned_impl(self.as_fd(), &mut data_buf, CountMode::Exact(N))
-    }
-
-    fn recv_fds_exact_into<const N: usize>(
-        &self,
-        data_buf: &mut [u8],
-    ) -> io::Result<(usize, Vec<OwnedFd>)> {
-        recv_fds_into_impl(self.as_fd(), data_buf, CountMode::Exact(N))
+        recv_into::<N>(self.as_fd(), data_buf)
     }
 }
 
-/// Extension trait for `UnixDatagram` adding fd-passing convenience methods.
+/// Descriptor passing on a connected [`UnixDatagram`].
 ///
-/// The socket must be connected. All convenience receive methods reject
-/// payload truncation with `InvalidData`; a caller who intends to inspect a
-/// truncated datagram must use [`crate::cmsg_recvmsg`] and read
-/// [`crate::RecvResult::data_truncated`].
-pub trait UnixDatagramExt {
-    /// Send `data` plus borrowed fds. The socket must be connected.
+/// This trait is sealed, so only this crate implements it.
+pub trait UnixDatagramExt: sealed::Sealed {
+    /// Send `data` and `fds` as one datagram. You keep your descriptors.
     fn send_fds(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<usize>;
 
-    /// Send several payload buffers plus borrowed descriptors in one datagram.
-    fn send_fds_vectored(&self, iov: &[io::IoSlice<'_>], fds: &[impl AsFd]) -> io::Result<usize>;
-
-    /// Receive one datagram into several caller-supplied buffers, capping fds
-    /// at `N`. Returns `(bytes_read, fds)`.
-    fn recv_fds_vectored<const N: usize>(
-        &self,
-        iov: &mut [io::IoSliceMut<'_>],
-    ) -> io::Result<(usize, Vec<OwnedFd>)>;
-
-    /// Receive data and up to `N` fds.
+    /// Receive exactly `N` descriptors. Returns `(bytes_read, fds)`.
     ///
-    /// Allocates a 64 KiB data buffer. Surplus fds beyond `N` are closed
-    /// automatically and counted in [`ReceivedFds::surplus_closed`]. Control
-    /// storage reserves room for many descriptors, but a peer can still
-    /// overflow it; that is reported as `InvalidData`.
-    fn recv_fds<const N: usize>(&self) -> io::Result<ReceivedFds>;
-
-    /// Like [`recv_fds`](Self::recv_fds) but writes data into a
-    /// caller-supplied buffer. Returns `(bytes_read, fds)`.
-    fn recv_fds_into<const N: usize>(
+    /// ```no_run
+    /// # use unix_ancillary::UnixDatagramExt;
+    /// # let (_tx, rx) = std::os::unix::net::UnixDatagram::pair()?;
+    /// let mut buf = [0u8; 64];
+    /// let (n, [file]) = rx.recv_fds_array(&mut buf)?;
+    /// let file = std::fs::File::from(file);
+    /// # std::io::Result::Ok(())
+    /// ```
+    ///
+    /// Any other number is `InvalidData`, and so is a payload that does not fit
+    /// `data_buf`. An error closes every descriptor received.
+    fn recv_fds_array<const N: usize>(
         &self,
         data_buf: &mut [u8],
-    ) -> io::Result<(usize, Vec<OwnedFd>)>;
+    ) -> io::Result<(usize, [OwnedFd; N])>;
 
-    /// Receive data and exactly `N` file descriptors.
+    /// Receive up to `N` descriptors and close any others without an error, so ask
+    /// for one more than you accept if you need to notice them. Returns
+    /// `(bytes_read, fds)`.
     ///
-    /// Like [`recv_fds`](Self::recv_fds), but errors with `InvalidData`
-    /// when the peer sends fewer or more than `N` descriptors. Surplus
-    /// descriptors are still closed before the error is returned, and the
-    /// datagram payload from that receive is discarded.
-    fn recv_fds_exact<const N: usize>(&self) -> io::Result<ReceivedFds>;
-
-    /// Like [`recv_fds_exact`](Self::recv_fds_exact) but writes data into a
-    /// caller-supplied buffer. Returns `(bytes_read, fds)`.
-    fn recv_fds_exact_into<const N: usize>(
+    /// ```no_run
+    /// # use unix_ancillary::UnixDatagramExt;
+    /// # fn main() -> std::io::Result<()> {
+    /// # let (_tx, rx) = std::os::unix::net::UnixDatagram::pair()?;
+    /// let mut buf = [0u8; 64];
+    /// // Accept at most two, and notice a third.
+    /// let (n, fds) = rx.recv_fds_into::<3>(&mut buf)?;
+    /// if fds.len() > 2 {
+    ///     return Err(std::io::ErrorKind::InvalidData.into());
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// A payload that does not fit `data_buf` is `InvalidData`.
+    fn recv_fds_into<const N: usize>(
         &self,
         data_buf: &mut [u8],
     ) -> io::Result<(usize, Vec<OwnedFd>)>;
 }
 
 impl UnixDatagramExt for UnixDatagram {
-    fn send_fds_vectored(&self, iov: &[io::IoSlice<'_>], fds: &[impl AsFd]) -> io::Result<usize> {
-        send_fds_vectored_impl(self.as_fd(), iov, fds)
-    }
-
-    fn recv_fds_vectored<const N: usize>(
-        &self,
-        iov: &mut [io::IoSliceMut<'_>],
-    ) -> io::Result<(usize, Vec<OwnedFd>)> {
-        recv_fds_into_vectored_impl(self.as_fd(), iov, CountMode::UpTo(N))
-    }
-
     fn send_fds(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<usize> {
-        send_fds_impl(self.as_fd(), data, fds)
+        send(self.as_fd(), data, fds)
     }
 
-    fn recv_fds<const N: usize>(&self) -> io::Result<ReceivedFds> {
-        let mut data_buf = vec![0u8; DEFAULT_DATAGRAM_BUF];
-        recv_owned_impl(self.as_fd(), &mut data_buf, CountMode::UpTo(N))
+    fn recv_fds_array<const N: usize>(
+        &self,
+        data_buf: &mut [u8],
+    ) -> io::Result<(usize, [OwnedFd; N])> {
+        recv_array(self.as_fd(), data_buf, false)
     }
 
     fn recv_fds_into<const N: usize>(
         &self,
         data_buf: &mut [u8],
     ) -> io::Result<(usize, Vec<OwnedFd>)> {
-        recv_fds_into_impl(self.as_fd(), data_buf, CountMode::UpTo(N))
-    }
-
-    fn recv_fds_exact<const N: usize>(&self) -> io::Result<ReceivedFds> {
-        let mut data_buf = vec![0u8; DEFAULT_DATAGRAM_BUF];
-        recv_owned_impl(self.as_fd(), &mut data_buf, CountMode::Exact(N))
-    }
-
-    fn recv_fds_exact_into<const N: usize>(
-        &self,
-        data_buf: &mut [u8],
-    ) -> io::Result<(usize, Vec<OwnedFd>)> {
-        recv_fds_into_impl(self.as_fd(), data_buf, CountMode::Exact(N))
+        recv_into::<N>(self.as_fd(), data_buf)
     }
 }

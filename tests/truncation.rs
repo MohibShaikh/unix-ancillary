@@ -22,8 +22,8 @@ fn count_open_fds() -> usize {
         .count()
 }
 
-/// Send three descriptors into room for one. Whatever fit must be reported as
-/// truncated and owned by the caller, on every kernel.
+/// Send three descriptors into room for one. The receive must report truncation,
+/// and own whatever the kernel delivered.
 #[test]
 fn undersized_buffer_reports_truncation_and_owns_what_arrived() {
     let _guard = fd_lock();
@@ -55,17 +55,19 @@ fn undersized_buffer_reports_truncation_and_owns_what_arrived() {
             delivered.extend(fds);
         }
     }
-    assert!(
-        !delivered.is_empty(),
-        "delivered descriptors were not owned"
+    // FreeBSD drops a control message that doesn't fit and closes its
+    // descriptors itself. The others deliver the part that fits.
+    assert_eq!(
+        delivered.is_empty(),
+        cfg!(target_os = "freebsd"),
+        "wrong descriptors delivered"
     );
     drop(delivered);
 
-    // Apple installs descriptors it could not report; only Linux can be exact.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    assert_eq!(count_open_fds(), before, "delivered descriptors leaked");
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let _ = before;
+    // Apple installs descriptors it doesn't report, so the count can't be exact.
+    if !cfg!(target_vendor = "apple") {
+        assert_eq!(count_open_fds(), before, "delivered descriptors leaked");
+    }
 }
 
 /// `SO_PASSPIDFD` from include/uapi/asm-generic/socket.h.

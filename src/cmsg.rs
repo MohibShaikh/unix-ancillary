@@ -2,6 +2,7 @@ use std::io;
 use std::mem;
 use std::os::unix::io::{AsRawFd, BorrowedFd, OwnedFd};
 
+use crate::ancillary::{take_received, ReceivedMessage};
 use crate::platform;
 
 pub(crate) struct RecvMsgResult {
@@ -11,19 +12,13 @@ pub(crate) struct RecvMsgResult {
     pub data_truncated: bool,
 }
 
-/// Send ordinary bytes without ancillary data, using the same signal-safe
-/// flags and EINTR behavior as descriptor sends.
-pub(crate) fn send_bytes(fd: BorrowedFd<'_>, data: &[u8]) -> io::Result<usize> {
-    let iov = [io::IoSlice::new(data)];
-    sendmsg_vectored(fd, &iov, &[], 0)
-}
-
 /// Send data and ancillary control messages over a Unix socket.
 pub(crate) fn sendmsg_vectored(
     fd: BorrowedFd<'_>,
     iov: &[io::IoSlice<'_>],
     ancillary_buf: &[u8],
     ancillary_len: usize,
+    extra_flags: libc::c_int,
 ) -> io::Result<usize> {
     // `mem::zeroed::<msghdr>()` is sound on every libc target: every field is
     // either explicitly initialised below or unused for `sendmsg` (msg_name*,
@@ -48,7 +43,8 @@ pub(crate) fn sendmsg_vectored(
     loop {
         // SAFETY: same justification as above; SEND_FLAGS is defined by
         // platform.rs for every target.
-        let ret = unsafe { libc::sendmsg(fd.as_raw_fd(), &msg, platform::SEND_FLAGS) };
+        let ret =
+            unsafe { libc::sendmsg(fd.as_raw_fd(), &msg, platform::SEND_FLAGS | extra_flags) };
         if ret >= 0 {
             return Ok(ret as usize);
         }
@@ -110,9 +106,8 @@ pub(crate) fn recvmsg_raw(
 
 /// Receive and own every delivered descriptor as one flat list.
 ///
-/// On platforms without `MSG_CMSG_CLOEXEC`, sets `FD_CLOEXEC` on every
-/// received fd before returning. If that fails for any fd, all received fds
-/// are closed and the error is returned — callers never see partial state.
+/// Where the kernel lacks `MSG_CMSG_CLOEXEC`, sets `FD_CLOEXEC` before
+/// returning. If that fails for any fd, every received fd is closed.
 pub(crate) fn recv_fds(
     fd: BorrowedFd<'_>,
     iov: &mut [io::IoSliceMut<'_>],
@@ -122,7 +117,43 @@ pub(crate) fn recv_fds(
     // SAFETY: this is fresh, kernel-produced recvmsg output, consumed once.
     // Establish ownership before fallible CLOEXEC processing so an error drops
     // every delivered descriptor, including those not yet processed.
-    let fds = unsafe { crate::ancillary::take_fds(&ancillary_buf[..result.ancillary_len]) };
-    platform::cloexec_fds(&fds)?;
+    let fds = unsafe { flatten_fds(&ancillary_buf[..result.ancillary_len]) };
+    platform::cloexec_received(&fds)?;
     Ok((result, fds))
+}
+
+/// All descriptors in arrival order, reusing the first message's storage.
+///
+/// # Safety
+/// Same fresh-recv contract as [`take_received`].
+pub(crate) unsafe fn flatten_fds(buffer: &[u8]) -> Vec<OwnedFd> {
+    let mut fds = Vec::new();
+    // SAFETY: the caller upholds the fresh-recv contract.
+    unsafe {
+        take_received(buffer, |message| match message {
+            ReceivedMessage::Rights(more) if fds.is_empty() => fds = more,
+            ReceivedMessage::Rights(more) => fds.extend(more),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            ReceivedMessage::Credentials(_) => {}
+        })
+    };
+    fds
+}
+
+/// Whether this is a `SOCK_STREAM` socket. If the kernel won't say, assume so,
+/// because the caller then drops credentials rather than trusting them.
+pub(crate) fn is_stream(fd: BorrowedFd<'_>) -> bool {
+    let mut kind: libc::c_int = libc::SOCK_STREAM;
+    let mut len = mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: the buffer and length match the option's documented size.
+    unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&mut kind as *mut libc::c_int).cast(),
+            &mut len,
+        )
+    };
+    kind == libc::SOCK_STREAM
 }

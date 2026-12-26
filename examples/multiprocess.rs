@@ -18,14 +18,14 @@ fn child(path: &std::path::Path) -> io::Result<()> {
     // One marker byte and one FD on a dedicated socket. No assumption about
     // arbitrary stream message boundaries is needed for this exchange.
     let mut marker = [0; 1];
-    let (n, mut fds) = socket.recv_fds_exact_into::<1>(&mut marker)?;
+    let (n, [fd]) = socket.recv_fds_array(&mut marker)?;
     if n != 1 || marker != *b"F" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid file marker",
         ));
     }
-    let mut file = File::from(fds.pop().expect("exact receive returned one fd"));
+    let mut file = File::from(fd);
     let mut contents = String::new();
     file.read_to_string(&mut contents)?;
     if contents != CONTENTS || file.write_all(b"must be denied").is_ok() {

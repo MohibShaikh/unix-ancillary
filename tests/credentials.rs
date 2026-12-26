@@ -120,7 +120,10 @@ fn maximum_rights_with_automatic_credentials_stream() {
     set_passcred(&rx, true).unwrap();
     let file = std::fs::File::open("/dev/null").unwrap();
     tx.send_fds(b"x", &[&file; 253]).unwrap();
-    assert_eq!(rx.recv_fds_exact::<253>().unwrap().fds.len(), 253);
+    assert_eq!(
+        rx.recv_fds_into::<253>(&mut [0u8; 16]).unwrap().1.len(),
+        253
+    );
 }
 
 #[test]
@@ -131,5 +134,59 @@ fn maximum_rights_with_automatic_credentials_datagram() {
     set_passcred(&rx, true).unwrap();
     let file = std::fs::File::open("/dev/null").unwrap();
     tx.send_fds(b"x", &[&file; 253]).unwrap();
-    assert_eq!(rx.recv_fds_exact::<253>().unwrap().fds.len(), 253);
+    assert_eq!(
+        rx.recv_fds_into::<253>(&mut [0u8; 16]).unwrap().1.len(),
+        253
+    );
+}
+
+/// Linux attaches blank credentials to the end of a stream. Passing them on would
+/// make any peer that closes look like root, or like another user in a namespace
+/// that maps host root elsewhere.
+#[test]
+fn end_of_stream_has_no_credentials() {
+    use std::io::IoSliceMut;
+    use unix_ancillary::{cmsg_recvmsg, UnixStreamExt, NO_FDS};
+
+    let (tx, rx) = UnixStream::pair().unwrap();
+    set_passcred(&rx, true).unwrap();
+    tx.send_fds_all(b"x", NO_FDS).unwrap();
+    tx.shutdown(std::net::Shutdown::Write).unwrap();
+
+    let mut storage = [0u8; 128];
+    let mut ancillary = SocketAncillary::new(&mut storage);
+    for (bytes, messages) in [(1, 1), (0, 0)] {
+        let mut data = [0u8; 8];
+        let mut iov = [IoSliceMut::new(&mut data)];
+        let result = cmsg_recvmsg(rx.as_fd(), &mut iov, &mut ancillary).unwrap();
+        assert_eq!(result.bytes_read, bytes);
+        assert_eq!(ancillary.messages().count(), messages);
+    }
+    // The same with no room for bytes, as in a loop over `&mut buf[filled..]`.
+    let result = cmsg_recvmsg(rx.as_fd(), &mut [], &mut ancillary).unwrap();
+    assert_eq!(result.bytes_read, 0);
+    assert_eq!(ancillary.messages().count(), 0);
+}
+
+/// An empty message is a real one, so its credentials must survive.
+#[test]
+fn empty_datagram_keeps_its_credentials() {
+    use std::io::IoSliceMut;
+    use unix_ancillary::cmsg_recvmsg;
+
+    let (tx, rx) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    set_passcred(&rx, true).unwrap();
+    tx.send(b"").unwrap();
+
+    let mut storage = [0u8; 128];
+    let mut ancillary = SocketAncillary::new(&mut storage);
+    let mut data = [0u8; 8];
+    let mut iov = [IoSliceMut::new(&mut data)];
+    cmsg_recvmsg(rx.as_fd(), &mut iov, &mut ancillary).unwrap();
+    match ancillary.messages().next() {
+        Some(AncillaryData::Credentials(creds)) => {
+            assert_eq!(creds, ScmCredentials::for_this_process());
+        }
+        other => panic!("expected credentials, got {other:?}"),
+    };
 }

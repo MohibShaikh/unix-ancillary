@@ -1,6 +1,6 @@
 [package]
 name = "unix-ancillary"
-version = "0.6.3"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Safe, ergonomic Unix socket ancillary data (SCM_RIGHTS fd passing) with OwnedFd/BorrowedFd"
@@ -21,7 +21,7 @@ tokio = ["dep:tokio"]
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1", default-features = false, features = ["net", "rt", "macros", "io-util"] }
+tokio = { version = "1", default-features = false, features = ["net", "rt", "macros", "io-util", "time"] }
 
 [package.metadata.docs.rs]
 all-features = true
@@ -36,9 +36,5 @@ targets = [
 ]
 
 [[example]]
-name = "async_pass_fd"
-required-features = ["tokio"]
-
-[[example]]
-name = "agent_sandbox"
+name = "framed_tokio"
 required-features = ["tokio"]

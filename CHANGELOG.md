@@ -1,211 +1,103 @@
 # Changelog
 
+Upgrading across a breaking release? See [MIGRATION.md](MIGRATION.md).
+
+## [0.7.0] - 2026-12-26
+
+Fewer methods, the same on every socket type. See
+[MIGRATION.md](MIGRATION.md#from-06) for each replacement.
+
+- Security: when a stream peer closes, `cmsg_recvmsg` no longer returns
+  credentials. Linux attaches blank ones there, usually claiming uid 0, and code
+  that checked the uid before the byte count could mistake any peer for root.
+  Affects 0.5.0 to 0.6.3 on Linux and Android. On those versions, ignore
+  credentials from a stream receive that returned 0 bytes.
+- Add `recv_fds_array`, which returns exactly the descriptors you name:
+  `let (n, [file]) = rx.recv_fds_array(&mut buf)?`. A closed stream is
+  `UnexpectedEof`.
+- Breaking: `send_fds_all` returns `SendAllError`, which says how many bytes were
+  sent, so you can resume after `WouldBlock` without sending descriptors twice.
+- Add `NO_FDS`, an empty descriptor list for sending bytes alone.
+- Breaking: remove `recv_fds`, `recv_fds_exact`, `recv_fds_exact_into`,
+  `send_fds_vectored`, `recv_fds_vectored` and `ReceivedFds`.
+- Breaking: the extension traits are sealed, so adding a method later doesn't break
+  implementors.
+- Breaking: the async `seqpacket` receives take one generic argument, not two.
+- FreeBSD: fix `seqpacket` messages running together when sent close to each
+  other.
+- Correct the `ScmCredentials` docs: Linux attaches the sender's real user and
+  group ids, not the effective ones.
+- illumos: receives set close-on-exec in the kernel where it is supported, which
+  closes the fork race. Compile-checked only.
+- BSD: receives make room for at most 1000 descriptors, however large `N` is.
+- Add examples for framed messages on a stream (`framed`, `framed_tokio`), `seqpacket`, sender
+  `credentials`, resuming a send (`resume_send`), and sharing large read-only data (`sealed_snapshot`).
+- Shorter README, API docs, migration guide and changelog.
+
 ## [0.6.3] - 2026-11-21
 
-### Performance
-
-- macOS: convenience receives now reserve XNU's 254-descriptor message limit
-  instead of sizing from `RLIMIT_NOFILE`, removing a per-receive `getrlimit`
-  syscall and up to 4 MiB of heap churn per receive (and per `WouldBlock` retry
-  in Tokio). Other non-`MSG_CMSG_CLOEXEC` targets (illumos, Solaris) clamp
-  receive storage to `253..=1000` so it stays on the stack.
-- macOS: close-on-exec post-processing now uses one `fcntl(F_SETFD)` per
-  descriptor instead of `F_GETFD` + `F_SETFD`.
-- Low-level `cmsg_recvmsg` pre-sizes each `SCM_RIGHTS` descriptor `Vec` so
-  multi-descriptor receives allocate once instead of growing repeatedly.
-
-### Fixes
-
-- Convenience receives now reject `MSG_TRUNC` unconditionally, so a
-  `SOCK_SEQPACKET` socket wrapped as a `UnixStream` reports `InvalidData`
-  instead of silently dropping the tail of a long message. Real streams never
-  set `MSG_TRUNC`.
-- Huge `const N` values on convenience receives (such as `usize::MAX`) no
-  longer panic on buffer-size overflow.
-- illumos and Solaris sends now set `MSG_NOSIGNAL` (compile-checked only; not
-  tested on those kernels), and `x86_64-unknown-illumos` compiles cleanly with
-  warnings denied.
-- Document that blocking `UnixStreamExt::send_fds_all` returning `WouldBlock`
-  on a non-blocking socket may already have sent the descriptors, fix the
-  copy-pasted EOF note on `UnixDatagramExt::recv_fds_exact`, and clarify real
-  vs. effective ids on `ScmCredentials::for_this_process`.
-- Eliminate fd-number reuse races in descriptor-drop tests.
-
-### Additions
-
-- `Debug` on `SocketAncillary`, `Messages`, `AncillaryData`, and `ScmRights`.
-- `ExactSizeIterator` and `FusedIterator` on `ScmRights` and `Messages`.
-- `PartialEq` and `Eq` on `AncillaryError`, and `From<AncillaryError> for io::Error`.
+- macOS: receives no longer call `getrlimit` or allocate up to 4 MiB, and make
+  one `fcntl` call per descriptor instead of two.
+- Fix silently shortened messages when a `SOCK_SEQPACKET` socket is wrapped as a
+  `UnixStream`. They are now `InvalidData`.
+- Fix a panic on huge `N` values.
+- illumos and Solaris: sends no longer raise `SIGPIPE`. Compile-checked only.
+- Low-level receives allocate once per descriptor message.
+- Document that a non-blocking `send_fds_all` can return `WouldBlock` after the
+  descriptors were sent.
+- Add `Debug`, `ExactSizeIterator`, `FusedIterator`, `PartialEq` and `Eq` where
+  they were missing, and `From<AncillaryError> for io::Error`.
 
 ## [0.6.2] - 2026-11-05
 
-### Fixes
-
-- Sends without descriptors no longer attach an empty `SCM_RIGHTS` header;
-  they are a plain `sendmsg` with no control message, and allocate nothing.
-  `add_fds(&[])` now writes no header either.
-- macOS: a send to a closed peer returns `BrokenPipe` as documented. It returned
-  `InvalidInput` because `SO_NOSIGPIPE` fails with `EINVAL` on that socket.
-- macOS: a truncated `SCM_RIGHTS` message no longer leaks the descriptors that fit.
-  XNU keeps the full `cmsg_len`, and the parser rejected the whole message.
-- `cmsg_space` no longer panics on `sparcv9-sun-solaris`.
-- Raise the dependency floors to versions the crate builds against: `libc` 0.2.80
-  and `tokio` 1.28.
-- Correct the docs on when `SO_PASSCRED` must be set, and note that the `tokio`
-  feature needs a pin on Rust 1.75.
-
-### Performance
-
-- `send_fds` and low-level sends no longer allocate. `recv_fds_into` went from 4
-  allocations to 1 with descriptors, and from 1 to 0 without. Measured on Linux
-  x86-64 for one descriptor.
-
-### Additions
-
-- `seqpacket` module: descriptor passing on `SOCK_SEQPACKET` sockets, with async
-  forms under the `tokio` feature.
-- `cmsg_recvmsg_peek` on Linux and Android.
-- `ReceivedFds::surplus_closed`.
+- Add the `seqpacket` module, `cmsg_recvmsg_peek` (Linux and Android) and
+  `ReceivedFds::surplus_closed`.
+- Sends no longer allocate. `recv_fds_into` allocates once with descriptors and
+  not at all without.
+- Sends without descriptors no longer attach an empty control message.
+- macOS: fix a descriptor leak on truncated messages.
+- macOS: a send to a closed peer is `BrokenPipe`. It was `InvalidInput`.
+- Fix a panic on `sparcv9-sun-solaris`.
+- Require `libc` 0.2.80 and `tokio` 1.28.
 
 ## [0.6.1] - 2026-10-08
 
-### Fixes
-
-- Linux/Android: descriptors delivered as `SCM_PIDFD` (receiver has
-  `SO_PASSPIDFD` set, Linux 6.5+) are now closed. Previously every receive on
-  such a socket leaked one pidfd. The pidfd is not exposed.
-- `AsyncUnixStreamExt::recv_fds_vectored` now returns a `Send` future, so it
-  can be used with `tokio::spawn` on a multi-threaded runtime.
-
-Regression tests cover both: an fd-count check with `SO_PASSPIDFD` enabled,
-and a compile-time `Send` check for every async method.
+- Linux and Android: fix a leaked pidfd on every receive when `SO_PASSPIDFD` is
+  set.
+- `AsyncUnixStreamExt::recv_fds_vectored` works with `tokio::spawn`.
 
 ## [0.6.0] - 2026-09-06
 
-### Safety fixes and migration
+Fixes safety bugs in the low-level API. Upgrade from any earlier version.
 
-- Low-level send buffers retain descriptor borrows. Dropping the original file
-  before the buffer is no longer accepted; stale fd-number reuse cannot change
-  the resource sent. Send buffers never yield received descriptor owners.
-- `SocketAncillary::messages` now takes `&mut self` and drains received messages
-  once. Received descriptors are owned before receive returns. Unread
-  descriptors close on buffer clear/reuse/drop and iterator drop, including
-  early error paths. A failed receive clears the previous message state.
-- Receive buffers reject send operations until cleared. Forward descriptors
-  by draining them and borrowing them into a separate send buffer.
-- Control headers are parsed and written without aligned references, so caller
-  byte slices at arbitrary offsets are supported. The fuzz parser no longer
-  constructs owning descriptors from arbitrary integers.
-- Linux/Android convenience buffers include space for automatic credentials
-  alongside 253 FDs. Ancillary truncation now returns `InvalidData`, closing
-  the delivered batch. Other additional cmsgs can still cause truncation.
+- Breaking: truncated descriptors are `InvalidData` in the `recv_fds` methods.
+  They were `Other`.
 
-These are low-level source and behavior changes. High-level blocking/Tokio FD
-operation signatures and Rust 1.75 MSRV are retained. See [MIGRATION.md](MIGRATION.md).
+Breaking changes to the low-level API:
 
-### Verification and adoption
-
-- Regression coverage for descriptor ownership, early cleanup, offset buffers,
-  lifetime rejection, and maximum-sized credential/FD receives.
-- Restored the separate fuzz workspace and added its compile check to CI.
-- Added a real parent/child read-only handoff example; fixed the capability
-  example to send a read-only descriptor and verify that writes fail.
-- CI runs the multiprocess and downstream call-shape examples and checks
-  Tokio compilation on the MSRV.
-- Corrected comparisons, platform/truncation claims, and the vectored API
-  inventory: async datagram vectored methods are not implemented.
+- Send buffers borrow their descriptors. Before, safe code could close a file
+  first and send whichever file reused its number.
+- `SocketAncillary::messages` takes `&mut self` and yields each message once.
+  Unread descriptors are closed. Before, one descriptor could get two owners.
+- Receive buffers can't be sent until cleared.
+- Control buffers can have any alignment.
+- Linux and Android: leave room for credentials next to 253 descriptors.
 
 ## [0.5.0] - 2026-09-03
 
-### Breaking
-
-- `AncillaryData` is now `#[non_exhaustive]`. A match on it needs a wildcard
-  arm. This is the only break in the release, taken so that every future
-  control-message kind is additive rather than another major. The credentials
-  variant below is the first thing it paid for.
-
-### Added
-
-- `AncillaryData::Credentials`, carrying `SCM_CREDENTIALS` on Linux and
-  Android. Descriptors and credentials come out of the same `recvmsg`, off the
-  same cmsg buffer, which is why they live in one crate.
-- `ScmCredentials` with `pid`, `uid`, `gid`, and `for_this_process()` for the
-  values any unprivileged sender may claim. Claiming anything else fails the
-  send with `EPERM`, documented on both constructors.
-- `set_passcred` and `passcred`, free functions over `AsFd`. Credentials only
-  arrive on a socket with `SO_PASSCRED` set, and it must be set before the
-  message is received. Free functions rather than extension-trait methods
-  because std has an unstable inherent `UnixStream::set_passcred`; a trait
-  method of that name collides with it, and would silently lose to it if std
-  stabilizes. Taking `AsFd` also covers tokio sockets and bare `OwnedFd`.
-- `SocketAncillary::add_credentials` and `buffer_size_for_credentials`, so one
-  message can carry descriptors and credentials together.
-- `send_fds_vectored` and `recv_fds_vectored` on the blocking stream/datagram
-  traits and the Tokio stream trait. (Corrected inventory: the original entry
-  incorrectly claimed all four traits.) Descriptors ride the same `sendmsg` as the whole iovec,
-  so a framed protocol sends header and body without copying them into one
-  buffer first. The stream empty-payload rule is checked against the total
-  length across `iov`, not per buffer.
-
-  There is no `send_fds_vectored_all`. The vectored send is one `sendmsg`, so
-  on a stream it can accept part of the payload while still delivering every
-  descriptor. The docs say so at each call site.
-- `examples/dep_api_check.rs`, which compiles the call shapes the one published
-  downstream uses, so a future release cannot break it silently.
-
-Not covered: BSD `SCM_CREDS`, which is sent implicitly rather than attached, so
-modelling it as this variant would describe semantics that platform does not
-have. `SO_PEERCRED` is also out of scope; it is a `getsockopt` answering "who
-connected" once per connection, not a control message.
-
-### Internal
-
-- The scalar `send_fds` and `recv_fds_into` paths delegate to the vectored
-  ones, leaving a single code path. Verified with `strace` against 0.4.0: the
-  `msghdr` for a scalar send is byte-identical, `msg_iovlen=1`.
-- `add_fds` and `add_credentials` share one `add_cmsg` writer, so both get the
-  same buffer walk and bounds checks.
-
-### Docs
-
-- `[package.metadata.docs.rs] targets` now builds linux, both apple targets,
-  freebsd and netbsd, so the macOS `RLIMIT_NOFILE` and `fcntl` CLOEXEC claims
-  are backed by a published build.
-- README and AGENTS.md rewritten to drop em dashes and title-case headings.
+- Breaking: `AncillaryData` is non-exhaustive.
+- Add sender credentials on Linux and Android: `ScmCredentials`, `set_passcred`,
+  `passcred` and `SocketAncillary::add_credentials`.
+- Add `send_fds_vectored` and `recv_fds_vectored`, except on async datagrams.
 
 ## [0.4.0] - 2026-08-17
 
-### Behavior changes (breaking)
-
-- Unix stream `send_fds` now rejects an empty payload when descriptors are
-  present with `ErrorKind::InvalidInput`. Linux `SCM_RIGHTS` over a stream
-  requires at least one normal byte.
-- Datagram `recv_fds`, `recv_fds_into`, and their async equivalents now
-  return `ErrorKind::InvalidData` when the payload is truncated by the
-  receive buffer, instead of silently returning the truncated bytes.
-- `RecvResult` is now `#[non_exhaustive]` and gains a `data_truncated`
-  field. Struct literals and exhaustive destructuring no longer compile
-  against it; construct it through `cmsg_recvmsg` instead.
-
-### Added
-
-- `UnixStreamExt::send_fds_all` and `AsyncUnixStreamExt::send_fds_all`:
-  send descriptors exactly once on the initial send, then complete the
-  payload with signal-safe ordinary sends.
-- `UnixStreamExt::recv_fds_exact`, `recv_fds_exact_into`,
-  `AsyncUnixStreamExt::recv_fds_exact`, `recv_fds_exact_into`, and their
-  datagram analogues: strict descriptor-count receives that error on too
-  few or too many descriptors.
-
-### Hardening
-
-- `sendmsg` uses `MSG_NOSIGNAL` on supported platforms (Linux, Android,
-  FreeBSD, DragonFly, NetBSD, OpenBSD) and `SO_NOSIGPIPE` on Apple targets
-  (`target_vendor = "apple"`), so a
-  write to a closed peer returns `BrokenPipe` instead of terminating the
-  process with `SIGPIPE`.
-- `sendmsg` and `recvmsg` retry internally on `EINTR`, preserving
-  `WouldBlock` for readiness adapters.
+- Breaking: a stream send with descriptors needs at least one payload byte.
+- Breaking: a datagram that doesn't fit the buffer is `InvalidData`.
+- Breaking: `RecvResult` is non-exhaustive and has `data_truncated`.
+- Add `send_fds_all`, `recv_fds_exact` and `recv_fds_exact_into`.
+- A send to a closed peer returns `BrokenPipe` and no longer raises `SIGPIPE`.
+- `EINTR` is retried.
 
 ## [0.3.0]
 

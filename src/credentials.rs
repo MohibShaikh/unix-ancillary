@@ -18,7 +18,7 @@ use std::io;
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd};
 
-/// Credentials of the process that sent a message.
+/// Credentials of the process that sent a message. Linux and Android only.
 ///
 /// The kernel validates these on send. An unprivileged sender may only claim
 /// its own pid and its real, effective or saved uid and gid; anything else
@@ -36,10 +36,9 @@ impl ScmCredentials {
     /// The values this process may always send without privileges.
     ///
     /// Reads the process id and the real user and group ids (`getpid`,
-    /// `getuid`, `getgid`). Note that when the kernel auto-attaches credentials
-    /// under `SO_PASSCRED`, it uses effective ids; in a setuid/setgid process,
-    /// pass effective ids via [`new`](Self::new) if you want the explicit claim
-    /// to match.
+    /// `getuid`, `getgid`). Linux attaches the same real ids by itself under
+    /// `SO_PASSCRED`. In a setuid or setgid process, use [`new`](Self::new) to
+    /// claim the effective ids instead.
     ///
     /// Use this unless you specifically need to claim something else. The
     /// kernel checks the values on send: an unprivileged process may only
@@ -112,7 +111,7 @@ impl ScmCredentials {
     pub(crate) const SIZE: usize = mem::size_of::<libc::ucred>();
 }
 
-/// Turn `SO_PASSCRED` on or off for a socket.
+/// Turn `SO_PASSCRED` on or off for a socket. Linux and Android only.
 ///
 /// A free function rather than an extension-trait method on purpose. std has an
 /// unstable inherent `UnixStream::set_passcred`, and a trait method of the same
@@ -126,7 +125,35 @@ impl ScmCredentials {
 /// uid and gid, which look like real values, so enable this before the peer can
 /// connect or before handing it the socket. Once on, the kernel attaches the
 /// sender's credentials to every message whether or not the sender asked, so
-/// this is usually all a receiver needs.
+/// this is usually all a receiver needs. A closed peer has none.
+///
+/// ```
+/// use std::io::IoSliceMut;
+/// use std::os::fd::AsFd;
+/// use std::os::unix::net::UnixStream;
+/// use unix_ancillary::{
+///     cmsg_recvmsg, set_passcred, AncillaryData, SocketAncillary, UnixStreamExt,
+/// };
+///
+/// # fn main() -> std::io::Result<()> {
+/// let (tx, rx) = UnixStream::pair()?;
+/// set_passcred(&rx, true)?;
+/// tx.send_fds_all(b"hi", &[&tx])?;
+///
+/// let (mut buf, mut storage) = ([0u8; 16], [0u8; 128]);
+/// let mut ancillary = SocketAncillary::new(&mut storage);
+/// let result = cmsg_recvmsg(rx.as_fd(), &mut [IoSliceMut::new(&mut buf)], &mut ancillary)?;
+/// assert!(!result.truncated);
+/// for message in ancillary.messages() {
+///     match message {
+///         AncillaryData::Credentials(sender) => assert_eq!(sender.pid() as u32, std::process::id()),
+///         AncillaryData::ScmRights(fds) => assert_eq!(fds.count(), 1),
+///         _ => {}
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub fn set_passcred<T: AsFd>(sock: &T, on: bool) -> io::Result<()> {
     let value: libc::c_int = i32::from(on);
     // SAFETY: passing a correctly sized int for a documented boolean option.
@@ -145,7 +172,7 @@ pub fn set_passcred<T: AsFd>(sock: &T, on: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether `SO_PASSCRED` is on.
+/// Whether `SO_PASSCRED` is on. Linux and Android only.
 pub fn passcred<T: AsFd>(sock: &T) -> io::Result<bool> {
     let mut value: libc::c_int = 0;
     let mut len = mem::size_of::<libc::c_int>() as libc::socklen_t;

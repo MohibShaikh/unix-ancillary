@@ -26,7 +26,8 @@ impl From<AncillaryError> for std::io::Error {
 pub enum AncillaryData<'a> {
     /// Owned descriptors. Unconsumed descriptors close when the iterator drops.
     ScmRights(ScmRights<'a>),
-    /// Kernel-validated sender credentials; requires [`crate::set_passcred`].
+    /// Kernel-validated sender credentials; requires [`crate::set_passcred`]. Linux
+    /// and Android only.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     Credentials(crate::ScmCredentials),
 }
@@ -60,6 +61,16 @@ pub(crate) enum ReceivedMessage {
 }
 
 impl ReceivedMessage {
+    /// Credentials without a sender: blank ones, or real ones from a process
+    /// outside this pid namespace.
+    pub(crate) fn is_credentials_without_pid(&self) -> bool {
+        match self {
+            Self::Rights(_) => false,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Credentials(creds) => creds.pid() == 0,
+        }
+    }
+
     pub(crate) fn fds(&self) -> &[OwnedFd] {
         match self {
             Self::Rights(fds) => fds,
@@ -204,7 +215,7 @@ const SCM_PIDFD: libc::c_int = 0x04;
 /// message. It is not exposed, so close it here.
 ///
 /// # Safety
-/// Same fresh-recv contract as [`take_received_into`].
+/// Same fresh-recv contract as [`take_received`].
 #[cfg(any(target_os = "linux", target_os = "android"))]
 unsafe fn close_pidfd(message: &RawMessage<'_>) {
     if message.level == libc::SOL_SOCKET && message.kind == SCM_PIDFD {
@@ -216,12 +227,13 @@ unsafe fn close_pidfd(message: &RawMessage<'_>) {
 }
 
 /// Own descriptors from one fresh successful recvmsg, before any fallible
-/// postprocessing. Never call with send buffers or previously consumed bytes.
+/// postprocessing, handing each message to `sink`. Never call with send buffers
+/// or previously consumed bytes.
 ///
 /// # Safety
 /// Every SCM_RIGHTS and SCM_PIDFD integer must be an open descriptor newly
 /// owned by the caller.
-pub(crate) unsafe fn take_received_into(buffer: &[u8], messages: &mut Vec<ReceivedMessage>) {
+pub(crate) unsafe fn take_received(buffer: &[u8], mut sink: impl FnMut(ReceivedMessage)) {
     for message in (RawMessages { remaining: buffer }) {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         // SAFETY: guaranteed by this function's fresh-recv contract.
@@ -234,52 +246,13 @@ pub(crate) unsafe fn take_received_into(buffer: &[u8], messages: &mut Vec<Receiv
                 // SAFETY: guaranteed by this function's fresh-recv contract.
                 unsafe { OwnedFd::from_raw_fd(raw) }
             }));
-            messages.push(ReceivedMessage::Rights(fds));
+            sink(ReceivedMessage::Rights(fds));
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Some(creds) = message.credentials() {
-            messages.push(ReceivedMessage::Credentials(creds));
+            sink(ReceivedMessage::Credentials(creds));
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) unsafe fn take_received(buffer: &[u8]) -> Vec<ReceivedMessage> {
-    let mut messages = Vec::new();
-    // SAFETY: the caller upholds the fresh-recv contract.
-    unsafe { take_received_into(buffer, &mut messages) };
-    messages
-}
-
-/// Own every delivered descriptor in one flat list, with no allocation when
-/// none arrived. Same purpose and contract as [`take_received_into`].
-///
-/// # Safety
-/// Every SCM_RIGHTS and SCM_PIDFD integer must be an open descriptor newly
-/// owned by the caller.
-pub(crate) unsafe fn take_fds(buffer: &[u8]) -> Vec<OwnedFd> {
-    let is_rights = |message: &RawMessage<'_>| {
-        message.level == libc::SOL_SOCKET && message.kind == libc::SCM_RIGHTS
-    };
-    let count = (RawMessages { remaining: buffer })
-        .filter(is_rights)
-        .map(|message| message.rights().count())
-        .sum();
-    let mut fds = Vec::with_capacity(count);
-    for message in (RawMessages { remaining: buffer }) {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        // SAFETY: guaranteed by this function's fresh-recv contract.
-        unsafe {
-            close_pidfd(&message)
-        };
-        if is_rights(&message) {
-            fds.extend(message.rights().map(|raw| {
-                // SAFETY: guaranteed by this function's fresh-recv contract.
-                unsafe { OwnedFd::from_raw_fd(raw) }
-            }));
-        }
-    }
-    fds
 }
 
 /// Caller-provided storage for sending or receiving ancillary messages.
@@ -332,18 +305,23 @@ impl<'a> SocketAncillary<'a> {
     }
 
     /// Buffer size for one SCM_RIGHTS message containing `num_fds` descriptors.
+    ///
+    /// This is room for at least that many, not a limit. Padding and space meant
+    /// for credentials can hold more, so count what you receive.
+    ///
     /// Panics if the size cannot be represented by usize.
     pub fn buffer_size_for_rights(num_fds: usize) -> usize {
         Self::checked_buffer_size_for_rights(num_fds).expect("ancillary buffer size overflow")
     }
 
-    /// Additional space for one SCM_CREDENTIALS message.
+    /// Additional space for one SCM_CREDENTIALS message. Linux and Android only.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn buffer_size_for_credentials() -> usize {
         cmsg_space(crate::ScmCredentials::SIZE).expect("credentials fit in usize")
     }
 
-    /// Append credentials. The kernel validates the claim on send.
+    /// Append credentials. The kernel validates the claim on send. Linux and Android
+    /// only.
     /// [`crate::ScmCredentials::for_this_process`] supplies permitted values.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn add_credentials(&mut self, creds: crate::ScmCredentials) -> Result<(), AncillaryError> {
@@ -506,9 +484,10 @@ mod tests {
         ancillary.add_fds(&[fd, fd, fd]).unwrap();
         let fits = header_len() + mem::size_of::<RawFd>();
 
+        let mut messages = Vec::new();
         // SAFETY: only the first encoded descriptor is inside the slice, and
         // this test owns it.
-        let mut messages = unsafe { take_received(&ancillary.buffer[..fits]) };
+        unsafe { take_received(&ancillary.buffer[..fits], |m| messages.push(m)) };
 
         assert_eq!(messages.len(), 1);
         let fds = messages[0].fds();
@@ -529,8 +508,7 @@ mod tests {
         ancillary.add_fds(&[fd, fd]).unwrap();
         let cut = header_len() + mem::size_of::<RawFd>() - 1;
         // SAFETY: no whole descriptor is inside the slice.
-        let messages = unsafe { take_received(&ancillary.buffer[..cut]) };
-        assert!(messages.iter().all(|message| message.fds().is_empty()));
+        unsafe { take_received(&ancillary.buffer[..cut], |m| assert!(m.fds().is_empty())) };
     }
 
     #[test]
