@@ -27,13 +27,15 @@
 //! | std stream or datagram | [`UnixStreamExt`], [`UnixDatagramExt`] |
 //! | Tokio stream or datagram (`tokio` feature) | `AsyncUnixStreamExt`, `AsyncUnixDatagramExt` |
 //! | `SOCK_SEQPACKET` | [`seqpacket`] |
-//! | Any, with credentials, several buffers or your own control buffer | [`cmsg_sendmsg`], [`cmsg_recvmsg`] |
+//! | Any, with credentials (Linux and Android), several buffers or your own control buffer | [`cmsg_sendmsg`], [`cmsg_recvmsg`] |
 //!
 //! Every socket has the same three calls:
 //!
 //! - `send_fds` makes one `sendmsg`.
 //! - `recv_fds_array` receives exactly the descriptors you ask for.
 //! - `recv_fds_into` receives up to `N` and closes the rest.
+//!
+//! These take `&self`, so on Tokio's split halves call them through `half.as_ref()`.
 //!
 //! On a stream, send with `send_fds_all` instead. A single `send_fds` can deliver
 //! the descriptors but only part of the bytes.
@@ -59,6 +61,7 @@
 //! | Receive: payload longer than the buffer | No error, the rest comes next | `InvalidData` | `InvalidData` |
 //! | Send: peer closed | `BrokenPipe` | `BrokenPipe` | `ConnectionRefused`, then `NotConnected` |
 //! | Send: peer closed with your data unread | `BrokenPipe` or `ConnectionReset` | `ConnectionReset` once, then `BrokenPipe` | Same as above |
+//! | Send: more than 253 descriptors | `InvalidInput` | `InvalidInput` | `InvalidInput` |
 //! | Send: descriptors but no bytes | `InvalidInput` | Allowed | Allowed |
 //!
 //! `recv_fds_into` accepts any number of descriptors and closes those beyond `N`.

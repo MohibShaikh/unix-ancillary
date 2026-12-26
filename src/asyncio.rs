@@ -100,7 +100,7 @@ impl AsyncUnixStreamExt for UnixStream {
         &self,
         data_buf: &mut [u8],
     ) -> io::Result<(usize, [OwnedFd; N])> {
-        // A zero-length read returns 0 on an open stream too.
+        // With no room for bytes, reading none says nothing about the peer.
         let can_close = !data_buf.is_empty();
         self.async_io(Interest::READABLE, || {
             recv_array(self.as_fd(), &mut *data_buf, can_close)

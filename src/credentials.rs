@@ -18,7 +18,7 @@ use std::io;
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd};
 
-/// Credentials of the process that sent a message.
+/// Credentials of the process that sent a message. Linux and Android only.
 ///
 /// The kernel validates these on send. An unprivileged sender may only claim
 /// its own pid and its real, effective or saved uid and gid; anything else
@@ -111,7 +111,7 @@ impl ScmCredentials {
     pub(crate) const SIZE: usize = mem::size_of::<libc::ucred>();
 }
 
-/// Turn `SO_PASSCRED` on or off for a socket.
+/// Turn `SO_PASSCRED` on or off for a socket. Linux and Android only.
 ///
 /// A free function rather than an extension-trait method on purpose. std has an
 /// unstable inherent `UnixStream::set_passcred`, and a trait method of the same
@@ -172,7 +172,7 @@ pub fn set_passcred<T: AsFd>(sock: &T, on: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether `SO_PASSCRED` is on.
+/// Whether `SO_PASSCRED` is on. Linux and Android only.
 pub fn passcred<T: AsFd>(sock: &T) -> io::Result<bool> {
     let mut value: libc::c_int = 0;
     let mut len = mem::size_of::<libc::c_int>() as libc::socklen_t;

@@ -187,3 +187,16 @@ fn closed_peer_errors_match_the_docs() {
         assert_eq!(err.kind(), expected);
     }
 }
+
+/// FreeBSD's datagram errors, from "Platform differences" in the crate docs.
+#[cfg(target_os = "freebsd")]
+#[test]
+fn freebsd_datagram_errors_match_the_docs() {
+    let (peer, sock) = UnixDatagram::pair().unwrap();
+    sock.set_nonblocking(true).unwrap();
+    drop(peer);
+    let err = sock.recv_fds_array::<1>(&mut [0u8; 1]).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::ConnectionReset);
+    let err = sock.send_fds(b"x", &[&sock]).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::EDESTADDRREQ));
+}

@@ -64,7 +64,7 @@ docs have a full example.
 - Check `truncated` and `data_truncated` after a receive. They are not errors.
 - On a stream, send at least one byte with descriptors. Otherwise nothing is sent
   and you get `Ok(0)`.
-- On Tokio, make the call inside the socket's `async_io`.
+- On Tokio, make the call inside the socket's `async_io`, as shown below.
 
 A receive into a header and a body, for one descriptor:
 
@@ -87,6 +87,16 @@ for message in ancillary.messages() {
 }
 fds.truncate(1); // closes any extras
 let n = result.bytes_read;
+```
+
+On Tokio, replace the `cmsg_recvmsg` line and keep the rest:
+
+```rust,ignore
+let result = rx
+    .async_io(Interest::READABLE, || {
+        cmsg_recvmsg(rx.as_fd(), &mut parts, &mut ancillary)
+    })
+    .await?;
 ```
 
 Also changed:

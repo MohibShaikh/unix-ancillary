@@ -26,7 +26,8 @@ impl From<AncillaryError> for std::io::Error {
 pub enum AncillaryData<'a> {
     /// Owned descriptors. Unconsumed descriptors close when the iterator drops.
     ScmRights(ScmRights<'a>),
-    /// Kernel-validated sender credentials; requires [`crate::set_passcred`].
+    /// Kernel-validated sender credentials; requires [`crate::set_passcred`]. Linux
+    /// and Android only.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     Credentials(crate::ScmCredentials),
 }
@@ -303,13 +304,14 @@ impl<'a> SocketAncillary<'a> {
         Self::checked_buffer_size_for_rights(num_fds).expect("ancillary buffer size overflow")
     }
 
-    /// Additional space for one SCM_CREDENTIALS message.
+    /// Additional space for one SCM_CREDENTIALS message. Linux and Android only.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn buffer_size_for_credentials() -> usize {
         cmsg_space(crate::ScmCredentials::SIZE).expect("credentials fit in usize")
     }
 
-    /// Append credentials. The kernel validates the claim on send.
+    /// Append credentials. The kernel validates the claim on send. Linux and Android
+    /// only.
     /// [`crate::ScmCredentials::for_this_process`] supplies permitted values.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn add_credentials(&mut self, creds: crate::ScmCredentials) -> Result<(), AncillaryError> {

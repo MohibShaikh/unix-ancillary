@@ -52,32 +52,35 @@ include two real processes (`multiprocess`) and framed messages on a stream
 | Send on a datagram or seqpacket socket | `send_fds` |
 | Receive exactly the descriptors you name | `recv_fds_array` |
 | Receive up to `N` descriptors, closing any extras | `recv_fds_into` |
-| Use credentials, several buffers or your own control buffer | `cmsg_sendmsg`, `cmsg_recvmsg` |
+| Use credentials (Linux and Android), several buffers or your own control buffer | `cmsg_sendmsg`, `cmsg_recvmsg` |
 
 ## Before you ship
 
-- **Streams have no message boundaries.** One receive can return part of a send,
-  or data from several. Add framing as in the `framed`
-  example, or use a datagram or seqpacket socket.
+Everywhere:
+
+- **Check what you receive.** This crate doesn't authenticate the peer or check
+  what kind of file a descriptor refers to.
+- **macOS, illumos and Solaris have a fork race.** The kernel can't set
+  close-on-exec during the receive, so a `fork` and `exec` on another thread can
+  inherit the descriptor. Hold one lock around both if that matters to you.
+
+On streams:
+
+- **There are no message boundaries.** One receive can return part of a send, or
+  data from several. Add framing as in the `framed` example, or use a datagram or
+  seqpacket socket.
 - **Don't send descriptors twice.** `send_fds_all` can fail after sending them. On
   `WouldBlock`, its error says how many bytes went. If that isn't 0, the
   descriptors went too, so send only the remaining bytes, with `NO_FDS`. If the
   peer closed or you cancelled the async version, assume it may have them.
-- **Lock a shared stream.** `send_fds_all` can make several sends, so two threads
-  using one socket can mix their bytes.
-- **Expect disconnects.** When the peer closes a stream, `recv_fds_array` returns
-  `UnexpectedEof`, or `ConnectionReset` if the peer left your data unread. A
-  truncated message or a wrong count is `InvalidData`, and you should then drop
-  the connection, because some of its bytes are gone. The
-  [API docs](https://docs.rs/unix-ancillary) have a table for each socket type.
-- **macOS, illumos and Solaris have a fork race.** The kernel can't set close-on-exec during the
-  receive, so a `fork` and `exec` on another thread can inherit the descriptor.
-  Hold one lock around both if that matters to you.
-- **Check what you receive.** This crate doesn't authenticate the peer or check
-  what kind of file a descriptor refers to.
+- **Lock a shared socket.** `send_fds_all` can make several sends, so two threads
+  can mix their bytes.
+- **Expect disconnects.** `recv_fds_array` returns `UnexpectedEof` when the peer
+  closes, or first `ConnectionReset` if it left your data unread. After
+  `InvalidData`, drop the connection, because some of its bytes are gone.
 
-Don't use versions before 0.6.0. Their low-level API has safety bugs, listed in
-the [changelog](https://github.com/MohibShaikh/unix-ancillary/blob/main/CHANGELOG.md).
+The [API docs](https://docs.rs/unix-ancillary) have a table of errors for each
+socket type.
 
 CI runs the tests on Linux, macOS and FreeBSD, and only compiles for Android and
 illumos.

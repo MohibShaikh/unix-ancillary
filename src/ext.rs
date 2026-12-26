@@ -38,6 +38,7 @@ pub const NO_FDS: &[BorrowedFd<'static>] = &[];
 ///   finished. It may have received the descriptors first. macOS and the BSDs can
 ///   report 0 bytes even then, so don't rely on the count to decide whether to send
 ///   them to someone else.
+/// - **Anything else.** If `bytes_sent` is 0, nothing was sent.
 ///
 /// ```
 /// use std::io::{ErrorKind, Result};
@@ -351,7 +352,7 @@ impl UnixStreamExt for UnixStream {
         &self,
         data_buf: &mut [u8],
     ) -> io::Result<(usize, [OwnedFd; N])> {
-        // A zero-length read returns 0 on an open stream too.
+        // With no room for bytes, reading none says nothing about the peer.
         let can_close = !data_buf.is_empty();
         recv_array(self.as_fd(), data_buf, can_close)
     }
