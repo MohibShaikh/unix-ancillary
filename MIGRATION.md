@@ -59,10 +59,35 @@ docs have a full example.
 
 - Size the control buffer for the most descriptors you accept, plus credentials if
   you turned them on. The old methods always made room for the Linux maximum.
+- Count the descriptors you get. The buffer can hold more than you sized it for,
+  and `recv_fds_vectored::<N>` closed those beyond `N`.
 - Check `truncated` and `data_truncated` after a receive. They are not errors.
 - On a stream, send at least one byte with descriptors. Otherwise nothing is sent
   and you get `Ok(0)`.
 - On Tokio, make the call inside the socket's `async_io`.
+
+A receive into a header and a body, for one descriptor:
+
+```rust,ignore
+// 0.6
+let (n, fds) = rx.recv_fds_vectored::<1>(&mut parts)?;
+
+// 0.7
+let mut storage = [0u8; 128];
+let mut ancillary = SocketAncillary::new(&mut storage);
+let result = cmsg_recvmsg(rx.as_fd(), &mut parts, &mut ancillary)?;
+if result.truncated || result.data_truncated {
+    return Err(ErrorKind::InvalidData.into());
+}
+let mut fds = Vec::new();
+for message in ancillary.messages() {
+    if let AncillaryData::ScmRights(rights) = message {
+        fds.extend(rights);
+    }
+}
+fds.truncate(1); // closes any extras
+let n = result.bytes_read;
+```
 
 Also changed:
 

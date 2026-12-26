@@ -58,7 +58,7 @@
 //! | Receive: descriptors truncated | `InvalidData` | `InvalidData` | `InvalidData` |
 //! | Receive: payload longer than the buffer | No error, the rest comes next | `InvalidData` | `InvalidData` |
 //! | Send: peer closed | `BrokenPipe` | `BrokenPipe` | `ConnectionRefused`, then `NotConnected` |
-//! | Send: peer closed with your data unread | `BrokenPipe`, or `ConnectionReset` if the send was already waiting | `ConnectionReset` once, then `BrokenPipe` | Same as above |
+//! | Send: peer closed with your data unread | `BrokenPipe` or `ConnectionReset` | `ConnectionReset` once, then `BrokenPipe` | Same as above |
 //! | Send: descriptors but no bytes | `InvalidInput` | Allowed | Allowed |
 //!
 //! `recv_fds_into` accepts any number of descriptors and closes those beyond `N`.
@@ -88,6 +88,9 @@
 //!   `N`.
 //! - **Open-file limit.** On Linux, reaching your process's limit during a receive
 //!   shows up as truncated descriptors.
+//! - **Unreceived descriptors.** Linux limits how many you can have sent but not yet
+//!   received, based on your open-file limit. Past it, sends fail with
+//!   `ETOOMANYREFS`, which has no [`std::io::ErrorKind`] of its own.
 //! - **Truncation on macOS** can install descriptors that the kernel doesn't
 //!   report, and no library can close those.
 //! - **`SIGPIPE`.** Sends don't raise it on Linux, Android, Apple, BSD, illumos or

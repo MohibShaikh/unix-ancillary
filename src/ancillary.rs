@@ -294,6 +294,10 @@ impl<'a> SocketAncillary<'a> {
     }
 
     /// Buffer size for one SCM_RIGHTS message containing `num_fds` descriptors.
+    ///
+    /// This is room for at least that many, not a limit. Padding and space meant
+    /// for credentials can hold more, so count what you receive.
+    ///
     /// Panics if the size cannot be represented by usize.
     pub fn buffer_size_for_rights(num_fds: usize) -> usize {
         Self::checked_buffer_size_for_rights(num_fds).expect("ancillary buffer size overflow")

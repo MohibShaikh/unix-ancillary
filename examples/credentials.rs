@@ -1,4 +1,4 @@
-//! Accept a descriptor only from a process run by the same user, using sender
+//! Accept one descriptor, and only from a process run by the same user, using sender
 //! credentials that the kernel vouches for.
 //!
 //! Run with: `cargo run --example credentials` (Linux and Android only).
@@ -39,16 +39,16 @@ fn main() -> std::io::Result<()> {
     }
     let me = ScmCredentials::for_this_process();
     match sender {
-        Some(sender) if sender.uid() == me.uid() => {
-            println!(
-                "accepted {} descriptor(s) from uid {}",
-                fds.len(),
-                sender.uid()
-            );
+        // Count them: the buffer can hold more than the one it was sized for.
+        Some(sender) if sender.uid() == me.uid() && fds.len() == 1 => {
+            println!("accepted one descriptor from uid {}", sender.uid());
             Ok(())
         }
         // Returning drops `fds`, which closes them.
-        _ => Err(Error::new(ErrorKind::PermissionDenied, "unexpected sender")),
+        _ => Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "unexpected sender or descriptor count",
+        )),
     }
 }
 
