@@ -4,11 +4,11 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use unix_ancillary::{UnixDatagramExt, UnixStreamExt};
 
-/// Read to end of stream, which arrives only once every copy of the other end
+/// End of stream arrives only once every copy of the other end has closed.
+/// Nonblocking rather than a timeout: macOS rejects `setsockopt` once the peer
 /// has closed.
 fn assert_closed(mut peer: UnixStream) {
-    peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-        .unwrap();
+    peer.set_nonblocking(true).unwrap();
     assert_eq!(peer.read(&mut [0u8; 1]).unwrap(), 0);
 }
 
