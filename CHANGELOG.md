@@ -23,7 +23,7 @@ Fewer methods, the same on every socket type. See
 - Correct the `ScmCredentials` docs: Linux attaches the sender's real user and
   group ids, not the effective ones.
 - BSD: receives make room for at most 1000 descriptors, however large `N` is.
-- Add examples for framed messages on a stream (`framed`), `seqpacket`, sender
+- Add examples for framed messages on a stream (`framed`, `framed_tokio`), `seqpacket`, sender
   `credentials`, and sharing large read-only data (`sealed_snapshot`).
 - Shorter README, API docs, migration guide and changelog.
 

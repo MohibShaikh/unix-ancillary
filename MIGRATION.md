@@ -40,7 +40,7 @@ For example:
 
 ```rust,ignore
 // 0.6
-let recv = rx.recv_fds_exact::<1>()?;
+let recv = rx.recv_fds::<1>()?;
 let file = File::from(recv.fds.into_iter().next().unwrap());
 handle(&recv.data, file);
 
@@ -66,6 +66,7 @@ Also changed:
 
 - `recv_fds_array` reports a closed stream or seqpacket peer as `UnexpectedEof`.
   `recv_fds_exact` used `InvalidData`.
+  `recv_fds` returned an empty result, and `recv_fds_into` still does.
 - `send_fds_all` returns `SendAllError`. `?` still works in a function that
   returns `io::Result`. Add `.map_err(std::io::Error::from)` if your error type
   only converts from `io::Error`, or if the call is the last expression of a

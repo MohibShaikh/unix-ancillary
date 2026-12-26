@@ -50,8 +50,23 @@ jobs:
         run: cargo run --quiet --example privsep
       - name: Verify downstream API compatibility
         run: cargo run --quiet --example dep_api_check
-      - name: Verify read-only capability example
-        run: cargo run --quiet --example agent_sandbox --features tokio
+      - name: Verify framed Tokio example
+        run: cargo run --quiet --example framed_tokio --features tokio
+
+  freebsd:
+    name: test (FreeBSD 15.1)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: "15.1"
+          usesh: true
+          copyback: false
+          prepare: pkg install -y rust
+          run: cargo test --all-features --no-fail-fast
 
   msrv:
     name: msrv (1.75)

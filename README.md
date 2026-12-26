@@ -42,7 +42,7 @@ let (n, [received]) = rx.recv_fds_array(&mut buf).await?;
 
 The [examples](https://github.com/MohibShaikh/unix-ancillary/tree/main/examples)
 include two real processes (`multiprocess`) and framed messages on a stream
-(`framed`).
+(`framed`, `framed_tokio`).
 
 ## Which method
 
@@ -57,7 +57,8 @@ include two real processes (`multiprocess`) and framed messages on a stream
 ## Before you ship
 
 - **Streams have no message boundaries.** One receive can return part of a send,
-  or data from several. Add framing as in the `framed` example, or use a datagram or seqpacket socket.
+  or data from several. Add framing as in the `framed`
+  example, or use a datagram or seqpacket socket.
 - **Don't send descriptors twice.** If `send_fds_all` fails, its error says how
   many bytes were sent. If that isn't 0, the descriptors arrived too, so send only
   the remaining bytes, with `NO_FDS`. If you cancel the async version, you can't
@@ -69,7 +70,7 @@ include two real processes (`multiprocess`) and framed messages on a stream
   truncated message or a wrong count is `InvalidData`, and you should then drop
   the connection, because some of its bytes are gone. The
   [API docs](https://docs.rs/unix-ancillary) have a table for each socket type.
-- **macOS has a fork race.** The kernel can't set close-on-exec during the
+- **macOS, illumos and Solaris have a fork race.** The kernel can't set close-on-exec during the
   receive, so a `fork` and `exec` on another thread can inherit the descriptor.
   Hold one lock around both if that matters to you.
 - **Check what you receive.** This crate doesn't authenticate the peer or check
@@ -78,8 +79,8 @@ include two real processes (`multiprocess`) and framed messages on a stream
 Don't use versions before 0.6.0. Their low-level API has safety bugs, listed in
 the [changelog](https://github.com/MohibShaikh/unix-ancillary/blob/main/CHANGELOG.md).
 
-CI runs the tests on Linux and macOS, and only compiles for FreeBSD, Android and
-illumos. The tests also pass on FreeBSD 15.1, run by hand for this release.
+CI runs the tests on Linux, macOS and FreeBSD, and only compiles for Android and
+illumos.
 
 If you already use `rustix`, its ancillary buffers also return owned descriptors
 and you may not need this crate.

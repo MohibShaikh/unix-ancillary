@@ -1,5 +1,4 @@
-//! `AF_UNIX` `SOCK_SEQPACKET` descriptor passing. macOS has no such socket, and
-//! CI runs no BSD kernel, so run this on FreeBSD by hand.
+//! `AF_UNIX` `SOCK_SEQPACKET` descriptor passing. macOS has no such socket.
 #![cfg(any(target_os = "linux", target_os = "freebsd"))]
 
 use std::io::{Read, Seek, Write};

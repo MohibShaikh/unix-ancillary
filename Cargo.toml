@@ -36,5 +36,5 @@ targets = [
 ]
 
 [[example]]
-name = "agent_sandbox"
+name = "framed_tokio"
 required-features = ["tokio"]

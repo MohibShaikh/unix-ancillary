@@ -33,6 +33,44 @@ pub const NO_FDS: &[BorrowedFd<'static>] = &[];
 /// adding its `bytes_sent` to `sent`. Don't finish with `write_all`, which
 /// doesn't say how far it got.
 ///
+/// ```
+/// use std::io::{ErrorKind, Result};
+/// use std::os::fd::AsFd;
+/// use std::os::unix::net::UnixStream;
+/// use unix_ancillary::{UnixStreamExt, NO_FDS};
+///
+/// /// Send everything on a non-blocking socket, calling `wait` when it is full.
+/// fn send(tx: &UnixStream, data: &[u8], fds: &[impl AsFd], wait: impl Fn()) -> Result<()> {
+///     let mut sent = 0;
+///     loop {
+///         let result = match sent {
+///             0 => tx.send_fds_all(data, fds),
+///             _ => tx.send_fds_all(&data[sent..], NO_FDS),
+///         };
+///         match result {
+///             Err(err) if err.kind() == ErrorKind::WouldBlock => sent += err.bytes_sent(),
+///             other => return Ok(other?),
+///         }
+///         wait();
+///     }
+/// }
+/// # let (tx, rx) = UnixStream::pair()?;
+/// # tx.set_nonblocking(true)?;
+/// # let data = vec![7u8; 1 << 20];
+/// # let reader = std::thread::spawn(move || {
+/// #     let (mut total, mut fds, mut buf) = (0, 0, [0u8; 4096]);
+/// #     while total < 1 << 20 {
+/// #         let (n, more) = rx.recv_fds_into::<2>(&mut buf).unwrap();
+/// #         total += n;
+/// #         fds += more.len();
+/// #     }
+/// #     fds
+/// # });
+/// # send(&tx, &data, &[&tx], std::thread::yield_now)?;
+/// # assert_eq!(reader.join().unwrap(), 1);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+///
 /// `?` converts this into the underlying [`io::Error`] in functions that return
 /// [`io::Result`].
 ///

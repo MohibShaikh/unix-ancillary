@@ -56,8 +56,8 @@
 //! | Receive: wrong number of descriptors | `InvalidData` | `InvalidData` | `InvalidData` |
 //! | Receive: descriptors truncated | `InvalidData` | `InvalidData` | `InvalidData` |
 //! | Receive: payload longer than the buffer | No error, the rest comes next | `InvalidData` | `InvalidData` |
-//! | Send: peer closed | `BrokenPipe`, or `ConnectionReset` if the send was already waiting | `BrokenPipe` | `ConnectionRefused`, then `NotConnected` |
-//! | Send: peer closed with your data unread | `BrokenPipe` | `ConnectionReset` once, then `BrokenPipe` | Same as above |
+//! | Send: peer closed | `BrokenPipe` | `BrokenPipe` | `ConnectionRefused`, then `NotConnected` |
+//! | Send: peer closed with your data unread | `BrokenPipe`, or `ConnectionReset` if the send was already waiting | `ConnectionReset` once, then `BrokenPipe` | Same as above |
 //! | Send: descriptors but no bytes | `InvalidInput` | Allowed | Allowed |
 //!
 //! `recv_fds_into` accepts any number of descriptors and closes those beyond `N`.
@@ -70,21 +70,24 @@
 //! After `InvalidData` on a stream, drop the connection. Some bytes are gone, so
 //! you no longer know where the next message starts.
 //!
-//! The kernel chooses the closed-peer errors. The table shows Linux. FreeBSD
-//! reports a peer that closed with your data unread as an ordinary close, and a
-//! datagram send to a closed peer as `ConnectionReset`. Its seqpacket sockets
-//! also handle long payloads differently, see [`seqpacket`]. Reaching your process's open-file limit during a
-//! receive also shows up as truncated descriptors on Linux.
+//! A failed receive closes every descriptor the kernel handed over. To inspect a
+//! truncated message instead, use [`cmsg_recvmsg`]. `EINTR` is retried for you.
 //!
-//! A failed receive closes every descriptor the kernel handed over. macOS can
-//! also install descriptors it doesn't report when it truncates a message, and
-//! no library can close those. There is room for 253 descriptors plus
-//! credentials on Linux and Android, 254 on macOS, and between 253 and 1000
-//! elsewhere, depending on `N`. To
-//! inspect a truncated message instead, use [`cmsg_recvmsg`].
+//! # Platform differences
 //!
-//! Sends don't raise `SIGPIPE` on Linux, Android, Apple, BSD, illumos or Solaris.
-//! `EINTR` is retried for you.
+//! - **Closed peers.** The kernel chooses these errors, and the table shows Linux.
+//!   FreeBSD reports a peer that closed with your data unread as an ordinary
+//!   close, and a datagram send to a closed peer as `ConnectionReset`.
+//! - **Long seqpacket payloads** are not an error on FreeBSD, see [`seqpacket`].
+//! - **Descriptors per receive.** There is room for 253 plus credentials on Linux
+//!   and Android, 254 on macOS, and between 253 and 1000 elsewhere, depending on
+//!   `N`.
+//! - **Open-file limit.** On Linux, reaching your process's limit during a receive
+//!   shows up as truncated descriptors.
+//! - **Truncation on macOS** can install descriptors that the kernel doesn't
+//!   report, and no library can close those.
+//! - **`SIGPIPE`.** Sends don't raise it on Linux, Android, Apple, BSD, illumos or
+//!   Solaris. On other systems, ignore the signal yourself.
 //!
 //! # Fork race on macOS, illumos and Solaris
 //!

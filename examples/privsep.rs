@@ -1,7 +1,6 @@
 //! Privilege separation: a privileged process binds a socket, then hands the
 //! listening socket to an unprivileged worker over a Unix socket. The worker
-//! serves connections without ever holding the right to bind the port itself
-//! — a classic Unix privsep pattern (nginx, postfix, OpenSSH all do this).
+//! serves connections without ever holding the right to bind the port itself.
 //!
 //! The received listener arrives as an `OwnedFd` with `FD_CLOEXEC` set, so the
 //! worker can't accidentally leak the listening socket into anything it later
