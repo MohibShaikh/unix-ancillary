@@ -2,7 +2,7 @@ use std::io;
 use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 
-use crate::ancillary::{with_control, SocketAncillary};
+use crate::ancillary::{with_control, AncillaryError, SocketAncillary};
 use crate::cmsg;
 use crate::platform;
 
@@ -48,14 +48,27 @@ pub struct ReceivedFds {
     pub surplus_closed: usize,
 }
 
-pub(crate) fn validate_stream_send(data: &[u8], fd_count: usize) -> io::Result<()> {
-    if data.is_empty() && fd_count != 0 {
+/// A stream carries descriptors only alongside at least one payload byte.
+pub(crate) fn validate_stream_send(payload_len: usize, fd_count: usize) -> io::Result<()> {
+    if payload_len == 0 && fd_count != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "SCM_RIGHTS over a Unix stream requires at least one payload byte",
         ));
     }
     Ok(())
+}
+
+/// Bytes accepted by one step of a `send_fds_all` loop, rejecting no progress.
+pub(crate) fn require_progress(sent: usize) -> io::Result<usize> {
+    if sent == 0 {
+        return Err(io::Error::new(io::ErrorKind::WriteZero, "short write"));
+    }
+    Ok(sent)
+}
+
+fn invalid_data(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
 pub(crate) fn send_fds_impl<F: AsFd>(
@@ -135,63 +148,37 @@ fn recv_core(
     mode: CountMode,
 ) -> io::Result<(usize, Vec<OwnedFd>, usize)> {
     let cap = platform::recv_budget(mode.count());
-    let size = SocketAncillary::checked_buffer_size_for_rights(cap).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "ancillary buffer size overflow",
-        )
-    })?;
+    let size = SocketAncillary::checked_buffer_size_for_rights(cap);
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    let size = size
-        .checked_add(SocketAncillary::buffer_size_for_credentials())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "ancillary buffer size overflow",
-            )
-        })?;
+    let size = size.and_then(|n| n.checked_add(SocketAncillary::buffer_size_for_credentials()));
+    let size = size.ok_or(AncillaryError)?;
 
     let (result, mut fds) = with_control(size, |buf| cmsg::recv_fds(fd, iov, buf))?;
 
+    // Every early return below drops `fds`, closing the whole
+    // batch: the caller must never observe a partial set.
     if result.ancillary_truncated {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
+        return Err(invalid_data(
             "ancillary data truncated; discard the incomplete message",
         ));
     }
-
+    // Real streams never set MSG_TRUNC; datagram and seqpacket sockets do,
+    // including a seqpacket fd wrapped as `UnixStream`.
     if result.data_truncated {
-        // Real stream sockets never set MSG_TRUNC; datagram and seqpacket
-        // sockets (including a seqpacket fd wrapped as UnixStream) do when the
-        // message did not fit `iov`. Returning drops `fds`, closing everything
-        // received so process state stays clean. `cmsg_recvmsg` is the only
-        // path that reports the flag instead of failing.
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
+        return Err(invalid_data(
             "datagram payload truncated before it fit the receive buffer",
         ));
     }
 
+    let count = fds.len();
     match mode {
-        CountMode::UpTo(n) => {
-            // Keep first n; truncate closes the surplus `OwnedFd`s.
-            let surplus = fds.len().saturating_sub(n);
+        CountMode::Exact(n) if count != n => Err(invalid_data(format!(
+            "expected exactly {n} file descriptors, received {count}"
+        ))),
+        CountMode::Exact(n) | CountMode::UpTo(n) => {
+            // Truncating closes the surplus `OwnedFd`s.
             fds.truncate(n);
-            Ok((result.bytes_read, fds, surplus))
-        }
-        CountMode::Exact(n) => {
-            if fds.len() != n {
-                // Returning drops `fds`, closing every received descriptor; the
-                // caller must not observe a partial set.
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "expected exactly {n} file descriptors, received {}",
-                        fds.len()
-                    ),
-                ));
-            }
-            Ok((result.bytes_read, fds, 0))
+            Ok((result.bytes_read, fds, count.saturating_sub(n)))
         }
     }
 }
@@ -283,17 +270,12 @@ pub trait UnixStreamExt {
 
 impl UnixStreamExt for UnixStream {
     fn send_fds(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<usize> {
-        validate_stream_send(data, fds.len())?;
+        validate_stream_send(data.len(), fds.len())?;
         send_fds_impl(self.as_fd(), data, fds)
     }
 
     fn send_fds_vectored(&self, iov: &[io::IoSlice<'_>], fds: &[impl AsFd]) -> io::Result<usize> {
-        if !fds.is_empty() && iov_len(iov) == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "SCM_RIGHTS over a Unix stream requires at least one payload byte",
-            ));
-        }
+        validate_stream_send(iov_len(iov), fds.len())?;
         send_fds_vectored_impl(self.as_fd(), iov, fds)
     }
 
@@ -305,25 +287,13 @@ impl UnixStreamExt for UnixStream {
     }
 
     fn send_fds_all(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<()> {
-        validate_stream_send(data, fds.len())?;
-        let mut sent = if fds.is_empty() {
-            0
-        } else {
-            let first = send_fds_impl(self.as_fd(), data, fds)?;
-            if first == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "failed to send fd payload byte",
-                ));
-            }
-            first
-        };
-        while sent < data.len() {
-            let n = cmsg::send_bytes(self.as_fd(), &data[sent..])?;
-            if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::WriteZero, "short write"));
-            }
-            sent += n;
+        validate_stream_send(data.len(), fds.len())?;
+        let (mut rest, mut fds) = (data, fds);
+        while !rest.is_empty() {
+            let sent = require_progress(send_fds_impl(self.as_fd(), rest, fds)?)?;
+            rest = &rest[sent..];
+            // Already delivered: attaching them again would duplicate them.
+            fds = &[];
         }
         Ok(())
     }

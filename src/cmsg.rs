@@ -2,6 +2,7 @@ use std::io;
 use std::mem;
 use std::os::unix::io::{AsRawFd, BorrowedFd, OwnedFd};
 
+use crate::ancillary::{take_received, ReceivedMessage};
 use crate::platform;
 
 pub(crate) struct RecvMsgResult {
@@ -9,13 +10,6 @@ pub(crate) struct RecvMsgResult {
     pub ancillary_len: usize,
     pub ancillary_truncated: bool,
     pub data_truncated: bool,
-}
-
-/// Send ordinary bytes without ancillary data, using the same signal-safe
-/// flags and EINTR behavior as descriptor sends.
-pub(crate) fn send_bytes(fd: BorrowedFd<'_>, data: &[u8]) -> io::Result<usize> {
-    let iov = [io::IoSlice::new(data)];
-    sendmsg_vectored(fd, &iov, &[], 0)
 }
 
 /// Send data and ancillary control messages over a Unix socket.
@@ -110,9 +104,8 @@ pub(crate) fn recvmsg_raw(
 
 /// Receive and own every delivered descriptor as one flat list.
 ///
-/// On platforms without `MSG_CMSG_CLOEXEC`, sets `FD_CLOEXEC` on every
-/// received fd before returning. If that fails for any fd, all received fds
-/// are closed and the error is returned — callers never see partial state.
+/// Where the kernel lacks `MSG_CMSG_CLOEXEC`, sets `FD_CLOEXEC` before
+/// returning. If that fails for any fd, every received fd is closed.
 pub(crate) fn recv_fds(
     fd: BorrowedFd<'_>,
     iov: &mut [io::IoSliceMut<'_>],
@@ -122,7 +115,25 @@ pub(crate) fn recv_fds(
     // SAFETY: this is fresh, kernel-produced recvmsg output, consumed once.
     // Establish ownership before fallible CLOEXEC processing so an error drops
     // every delivered descriptor, including those not yet processed.
-    let fds = unsafe { crate::ancillary::take_fds(&ancillary_buf[..result.ancillary_len]) };
-    platform::cloexec_fds(&fds)?;
+    let fds = unsafe { flatten_fds(&ancillary_buf[..result.ancillary_len]) };
+    platform::cloexec_received(&fds)?;
     Ok((result, fds))
+}
+
+/// All descriptors in arrival order, reusing the first message's storage.
+///
+/// # Safety
+/// Same fresh-recv contract as [`take_received`].
+pub(crate) unsafe fn flatten_fds(buffer: &[u8]) -> Vec<OwnedFd> {
+    let mut fds = Vec::new();
+    // SAFETY: the caller upholds the fresh-recv contract.
+    unsafe {
+        take_received(buffer, |message| match message {
+            ReceivedMessage::Rights(more) if fds.is_empty() => fds = more,
+            ReceivedMessage::Rights(more) => fds.extend(more),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            ReceivedMessage::Credentials(_) => {}
+        })
+    };
+    fds
 }

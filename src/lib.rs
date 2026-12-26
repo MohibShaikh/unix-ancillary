@@ -186,17 +186,17 @@ fn recv_into_ancillary(
     ancillary.clear();
     ancillary.receive_mode = true;
     let result = cmsg::recvmsg_raw(fd, iov, ancillary.buffer, extra_flags)?;
+    let received = &mut ancillary.received;
     // SAFETY: this is fresh, kernel-produced recvmsg output, consumed once.
     // Establish ownership before fallible CLOEXEC processing so an error drops
     // every delivered descriptor, including those not yet processed.
     unsafe {
-        ancillary::take_received_into(
-            &ancillary.buffer[..result.ancillary_len],
-            &mut ancillary.received,
-        );
+        ancillary::take_received(&ancillary.buffer[..result.ancillary_len], |message| {
+            received.push(message)
+        });
     }
-    if let Err(err) = platform::cloexec_received(&ancillary.received) {
-        ancillary.received.clear();
+    if let Err(err) = platform::cloexec_received(received.iter().flat_map(|m| m.fds())) {
+        received.clear();
         return Err(err);
     }
     ancillary.length = result.ancillary_len;

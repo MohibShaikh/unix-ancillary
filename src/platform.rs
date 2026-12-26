@@ -16,7 +16,7 @@
 #[allow(dead_code)]
 pub(crate) mod fallback {
     use std::io;
-    use std::os::unix::io::RawFd;
+    use std::os::unix::io::{AsRawFd, OwnedFd, RawFd};
 
     fn set_cloexec(fd: RawFd) -> io::Result<()> {
         // SAFETY: F_SETFD on a kernel-supplied fd is always defined. A freshly
@@ -29,18 +29,9 @@ pub(crate) mod fallback {
 
     /// Apply CLOEXEC to already-owned descriptors. The caller drops the whole
     /// batch on failure, closing processed and unprocessed descriptors alike.
-    pub(crate) fn cloexec_received(
-        messages: &[crate::ancillary::ReceivedMessage],
+    pub(crate) fn cloexec_received<'a>(
+        fds: impl IntoIterator<Item = &'a OwnedFd>,
     ) -> io::Result<()> {
-        for message in messages {
-            cloexec_fds(message.fds())?;
-        }
-        Ok(())
-    }
-
-    /// Flat-list form of [`cloexec_received`], with the same batch contract.
-    pub(crate) fn cloexec_fds(fds: &[std::os::fd::OwnedFd]) -> io::Result<()> {
-        use std::os::fd::AsRawFd;
         for fd in fds {
             set_cloexec(fd.as_raw_fd())?;
         }
@@ -70,6 +61,7 @@ pub(crate) mod fallback {
 ))]
 mod inner {
     use std::io;
+    use std::os::unix::io::OwnedFd;
 
     /// Flags passed to `recvmsg`. On supported platforms we ask the kernel to
     /// set `FD_CLOEXEC` atomically.
@@ -88,15 +80,9 @@ mod inner {
 
     /// No-op on platforms with `MSG_CMSG_CLOEXEC` — kernel handled it.
     #[inline]
-    pub(crate) fn cloexec_received(
-        _messages: &[crate::ancillary::ReceivedMessage],
+    pub(crate) fn cloexec_received<'a>(
+        _fds: impl IntoIterator<Item = &'a OwnedFd>,
     ) -> io::Result<()> {
-        Ok(())
-    }
-
-    /// No-op on platforms with `MSG_CMSG_CLOEXEC` — kernel handled it.
-    #[inline]
-    pub(crate) fn cloexec_fds(_fds: &[std::os::fd::OwnedFd]) -> io::Result<()> {
         Ok(())
     }
 
@@ -130,7 +116,7 @@ mod inner {
     /// brief inherit-across-exec race.
     pub(crate) const RECV_FLAGS: libc::c_int = 0;
 
-    pub(crate) use super::fallback::{cloexec_fds, cloexec_received};
+    pub(crate) use super::fallback::cloexec_received;
 
     /// Descriptors to reserve when a receive requests `wanted`.
     ///
@@ -269,8 +255,7 @@ mod tests {
         let anc_len = msg.msg_controllen as usize;
 
         // SAFETY: this test alone owns the fresh recvmsg output.
-        let received = unsafe { crate::ancillary::take_received(&anc_buf[..anc_len]) };
-        let fds: Vec<_> = received.iter().flat_map(|message| message.fds()).collect();
+        let fds = unsafe { cmsg::flatten_fds(&anc_buf[..anc_len]) };
         assert_eq!(fds.len(), 1);
         let fd = fds[0].as_raw_fd();
 
@@ -278,7 +263,7 @@ mod tests {
         let before = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         assert_eq!(before & libc::FD_CLOEXEC, 0, "arrived with CLOEXEC unset");
 
-        fallback::cloexec_received(&received).unwrap();
+        fallback::cloexec_received(&fds).unwrap();
 
         let after = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         assert_eq!(

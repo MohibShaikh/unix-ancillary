@@ -17,11 +17,10 @@ use std::os::unix::io::{AsFd, OwnedFd};
 use tokio::io::Interest;
 use tokio::net::{UnixDatagram, UnixStream};
 
-use crate::cmsg;
 use crate::ext::{
-    iov_len, recv_fds_into_impl, recv_fds_into_vectored_impl, recv_owned_impl, send_fds_impl,
-    send_fds_vectored_impl, validate_stream_send, CountMode, ReceivedFds, DEFAULT_DATAGRAM_BUF,
-    DEFAULT_STREAM_BUF,
+    iov_len, recv_fds_into_impl, recv_fds_into_vectored_impl, recv_owned_impl, require_progress,
+    send_fds_impl, send_fds_vectored_impl, validate_stream_send, CountMode, ReceivedFds,
+    DEFAULT_DATAGRAM_BUF, DEFAULT_STREAM_BUF,
 };
 
 /// Async fd passing on tokio's [`UnixStream`].
@@ -104,12 +103,7 @@ impl AsyncUnixStreamExt for UnixStream {
         iov: &[io::IoSlice<'_>],
         fds: &[impl AsFd],
     ) -> io::Result<usize> {
-        if !fds.is_empty() && iov_len(iov) == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "SCM_RIGHTS over a Unix stream requires at least one payload byte",
-            ));
-        }
+        validate_stream_send(iov_len(iov), fds.len())?;
         self.async_io(Interest::WRITABLE, || {
             send_fds_vectored_impl(self.as_fd(), iov, fds)
         })
@@ -127,7 +121,7 @@ impl AsyncUnixStreamExt for UnixStream {
     }
 
     async fn send_fds(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<usize> {
-        validate_stream_send(data, fds.len())?;
+        validate_stream_send(data.len(), fds.len())?;
         self.async_io(Interest::WRITABLE, || {
             send_fds_impl(self.as_fd(), data, fds)
         })
@@ -135,33 +129,17 @@ impl AsyncUnixStreamExt for UnixStream {
     }
 
     async fn send_fds_all(&self, data: &[u8], fds: &[impl AsFd]) -> io::Result<()> {
-        validate_stream_send(data, fds.len())?;
-        let mut sent = if fds.is_empty() {
-            0
-        } else {
-            let first = self
+        validate_stream_send(data.len(), fds.len())?;
+        let (mut rest, mut fds) = (data, fds);
+        while !rest.is_empty() {
+            let sent = self
                 .async_io(Interest::WRITABLE, || {
-                    send_fds_impl(self.as_fd(), data, fds)
+                    send_fds_impl(self.as_fd(), rest, fds)
                 })
                 .await?;
-            if first == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "failed to send fd payload byte",
-                ));
-            }
-            first
-        };
-        while sent < data.len() {
-            let n = self
-                .async_io(Interest::WRITABLE, || {
-                    cmsg::send_bytes(self.as_fd(), &data[sent..])
-                })
-                .await?;
-            if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::WriteZero, "short write"));
-            }
-            sent += n;
+            rest = &rest[require_progress(sent)?..];
+            // Already delivered: attaching them again would duplicate them.
+            fds = &[];
         }
         Ok(())
     }
