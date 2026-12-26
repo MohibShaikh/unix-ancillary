@@ -190,3 +190,29 @@ fn empty_datagram_keeps_its_credentials() {
         other => panic!("expected credentials, got {other:?}"),
     };
 }
+
+/// Descriptors prove the stream has not ended, so credentials without a pid came
+/// from a real message, here one sent before `SO_PASSCRED` was on.
+#[test]
+fn credentials_without_a_pid_stay_with_their_descriptors() {
+    use unix_ancillary::cmsg_recvmsg;
+
+    let (tx, rx) = UnixStream::pair().unwrap();
+    tx.send_fds_all(b"x", &[&tx]).unwrap();
+    set_passcred(&rx, true).unwrap();
+
+    let mut storage = [0u8; 128];
+    let mut ancillary = SocketAncillary::new(&mut storage);
+    let result = cmsg_recvmsg(rx.as_fd(), &mut [], &mut ancillary).unwrap();
+    assert_eq!(result.bytes_read, 0);
+
+    let (mut fds, mut pids) = (0, vec![]);
+    for message in ancillary.messages() {
+        match message {
+            AncillaryData::ScmRights(rights) => fds += rights.count(),
+            AncillaryData::Credentials(creds) => pids.push(creds.pid()),
+            _ => {}
+        }
+    }
+    assert_eq!((fds, pids), (1, vec![0]));
+}

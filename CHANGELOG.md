@@ -2,6 +2,18 @@
 
 Upgrading across a breaking release? See [MIGRATION.md](MIGRATION.md).
 
+## [Unreleased]
+
+- `cmsg_recvmsg` with no room for bytes keeps a sender's credentials when they arrive
+  with descriptors and have no pid, as from a process outside your pid namespace.
+  0.7.0 dropped them.
+- Docs: say when to use `SO_PEERCRED` instead of `SO_PASSCRED`, that the tokio sends wait
+  instead of returning `WouldBlock`, that seqpacket payloads can be truncated too, and
+  how to finish a short seqpacket send on FreeBSD.
+- Docs: warn that changing `SO_PASSCRED` during a receive can make any sender look like
+  uid 0, and that a send retried after `WouldBlock` on FreeBSD can deliver its
+  descriptors twice.
+
 ## [0.7.0] - 2026-12-26
 
 Fewer methods, the same on every socket type. See
