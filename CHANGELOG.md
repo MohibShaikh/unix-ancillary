@@ -2,7 +2,7 @@
 
 Upgrading across a breaking release? See [MIGRATION.md](MIGRATION.md).
 
-## [Unreleased]
+## [0.7.1] - 2026-12-27
 
 - `cmsg_recvmsg` with no room for bytes keeps a sender's credentials when they arrive
   with descriptors and have no pid, as from a process outside your pid namespace.
