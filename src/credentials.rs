@@ -125,7 +125,7 @@ impl ScmCredentials {
 /// uid and gid, which look like real values, so enable this before the peer can
 /// connect or before handing it the socket. Once on, the kernel attaches the
 /// sender's credentials to every message whether or not the sender asked, so
-/// this is usually all a receiver needs.
+/// this is usually all a receiver needs. A closed peer has none.
 ///
 /// ```
 /// use std::io::IoSliceMut;

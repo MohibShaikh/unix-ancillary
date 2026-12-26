@@ -61,6 +61,16 @@ pub(crate) enum ReceivedMessage {
 }
 
 impl ReceivedMessage {
+    /// Linux attaches all-zero credentials to the end of a stream. Nobody sent
+    /// them, and uid 0 would pass for root, so receives drop them.
+    pub(crate) fn is_blank_credentials(&self) -> bool {
+        match self {
+            Self::Rights(_) => false,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Credentials(creds) => (creds.pid(), creds.uid(), creds.gid()) == (0, 0, 0),
+        }
+    }
+
     pub(crate) fn fds(&self) -> &[OwnedFd] {
         match self {
             Self::Rights(fds) => fds,

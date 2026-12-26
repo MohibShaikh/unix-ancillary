@@ -135,6 +135,8 @@ fn closed_peer_is_an_empty_result() {
 }
 
 #[cfg(feature = "tokio")]
+// Newer Tokio replaces `AsyncFd::new` with `register`, which Rust 1.75 can't use.
+#[allow(deprecated)]
 #[tokio::test]
 async fn async_forms_round_trip_after_waiting() {
     use tokio::io::unix::AsyncFd;

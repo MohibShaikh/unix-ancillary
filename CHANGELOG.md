@@ -20,6 +20,10 @@ Fewer methods, the same on every socket type. See
 - Breaking: the async `seqpacket` receives take one generic argument, not two.
 - FreeBSD: fix `seqpacket` messages running together when sent close to each
   other.
+- Security: when a stream peer closes, `cmsg_recvmsg` no longer returns
+  credentials claiming uid 0. Linux attaches blank ones there, and code that
+  checked the uid before the byte count could mistake any peer for root. Affects
+  0.5.0 to 0.6.3 on Linux and Android.
 - Correct the `ScmCredentials` docs: Linux attaches the sender's real user and
   group ids, not the effective ones.
 - BSD: receives make room for at most 1000 descriptors, however large `N` is.

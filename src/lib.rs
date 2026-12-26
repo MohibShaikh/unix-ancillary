@@ -281,7 +281,9 @@ fn recv_into_ancillary(
     // every delivered descriptor, including those not yet processed.
     unsafe {
         ancillary::take_received(&ancillary.buffer[..result.ancillary_len], |message| {
-            received.push(message)
+            if result.bytes_read > 0 || !message.is_blank_credentials() {
+                received.push(message)
+            }
         });
     }
     if let Err(err) = platform::cloexec_received(received.iter().flat_map(|m| m.fds())) {
