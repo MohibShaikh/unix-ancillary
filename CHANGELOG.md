@@ -2,7 +2,7 @@
 
 Upgrading across a breaking release? See [MIGRATION.md](MIGRATION.md).
 
-## Unreleased (0.7.0)
+## [0.7.0] - 2026-12-26
 
 Fewer methods, the same on every socket type. See
 [MIGRATION.md](MIGRATION.md#from-06) for each replacement.
