@@ -59,6 +59,7 @@
 //! | Receive: wrong number of descriptors | `InvalidData` | `InvalidData` | `InvalidData` |
 //! | Receive: descriptors truncated | `InvalidData` | `InvalidData` | `InvalidData` |
 //! | Receive: payload longer than the buffer | No error, the rest comes next | `InvalidData` | `InvalidData` |
+//! | Either: would block, on a non-blocking socket or after a timeout | `WouldBlock` | `WouldBlock` | `WouldBlock` |
 //! | Send: peer closed | `BrokenPipe` | `BrokenPipe` | `ConnectionRefused`, then `NotConnected` |
 //! | Send: peer closed with your data unread | `BrokenPipe` or `ConnectionReset` | `ConnectionReset` once, then `BrokenPipe` | Same as above |
 //! | Send: more than 253 descriptors | `InvalidInput` | `InvalidInput` | `InvalidInput` |
@@ -237,6 +238,8 @@ fn recv_into_ancillary(
 ) -> io::Result<RecvResult> {
     ancillary.clear();
     ancillary.receive_mode = true;
+    // With no room for bytes, reading none doesn't mean the stream ended.
+    let has_room = iov.iter().any(|part| !part.is_empty());
     let result = cmsg::recvmsg_raw(fd, iov, ancillary.buffer, extra_flags)?;
     let received = &mut ancillary.received;
     // SAFETY: this is fresh, kernel-produced recvmsg output, consumed once.
@@ -251,6 +254,7 @@ fn recv_into_ancillary(
     // and their uid is whatever host root maps to here, so it can pass for root or
     // another real user. An empty message on another socket type is a real one.
     if result.bytes_read == 0
+        && has_room
         && received.iter().any(|m| m.is_credentials_without_pid())
         && cmsg::is_stream(fd)
     {
