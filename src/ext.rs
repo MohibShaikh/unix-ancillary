@@ -62,7 +62,11 @@ impl SendAllError {
 
 impl fmt::Display for SendAllError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "send failed after {} bytes", self.bytes_sent)
+        write!(
+            f,
+            "send failed after {} bytes: {}",
+            self.bytes_sent, self.error
+        )
     }
 }
 

@@ -20,8 +20,8 @@ Fewer methods, the same on every socket type. See
 - Breaking: the async `seqpacket` receives take one generic argument, not two.
 - FreeBSD: fix `seqpacket` messages running together when sent close to each
   other.
-- Tokio: sending descriptors without any bytes on a full stream fails at once. It
-  used to wait for the socket first.
+- Correct the `ScmCredentials` docs: Linux attaches the sender's real user and
+  group ids, not the effective ones.
 - BSD: receives make room for at most 1000 descriptors, however large `N` is.
 - Add examples for framed messages on a stream (`framed`), `seqpacket`, sender
   `credentials`, and sharing large read-only data (`sealed_snapshot`).

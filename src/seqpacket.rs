@@ -28,7 +28,8 @@ pub fn send_fds(sock: &impl AsFd, data: &[u8], fds: &[impl AsFd]) -> io::Result<
 ///
 /// Any other number is `InvalidData`, and so is a payload that does not fit
 /// `data_buf`, except on FreeBSD. When `N > 0`, a closed peer is `UnexpectedEof`, or first
-/// `ConnectionReset` if it left your data unread. An empty message without
+/// `ConnectionReset` if it left your data unread. Keep receiving after that reset,
+/// because messages the peer sent before closing can still follow. An empty message without
 /// descriptors looks the same as a close. An error closes every descriptor
 /// received.
 pub fn recv_fds_array<const N: usize>(
@@ -45,7 +46,8 @@ pub fn recv_fds_array<const N: usize>(
 /// does not fit `data_buf` is `InvalidData`, except on FreeBSD.
 ///
 /// A closed peer returns no bytes and no descriptors, or first `ConnectionReset`
-/// if it left your data unread. An empty message without descriptors looks the
+/// if it left your data unread. Keep receiving after that reset, because messages
+/// the peer sent before closing can still follow. An empty message without descriptors looks the
 /// same as a close, so don't send those if you need to tell them apart.
 pub fn recv_fds_into<const N: usize>(
     sock: &impl AsFd,

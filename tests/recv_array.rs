@@ -167,6 +167,16 @@ fn closed_peer_errors_match_the_docs() {
         assert_eq!(err.kind(), expected);
     }
 
+    // Seqpacket reports the reset before a message that is still queued.
+    let (peer, sock) = seqpacket_pair();
+    seqpacket::send_fds(&sock, b"never read", &[&sock]).unwrap();
+    seqpacket::send_fds(&peer, b"r", &[&sock]).unwrap();
+    drop(peer);
+    let err = seqpacket::recv_fds_array::<1>(&sock, &mut buf).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::ConnectionReset);
+    let (n, [_fd]) = seqpacket::recv_fds_array(&sock, &mut buf).unwrap();
+    assert_eq!((n, &buf), (1, b"r"));
+
     let (peer, sock) = UnixDatagram::pair().unwrap();
     sock.set_nonblocking(true).unwrap();
     drop(peer);

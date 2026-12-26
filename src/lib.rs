@@ -52,17 +52,20 @@
 //! | What happened | Stream | Seqpacket | Datagram |
 //! |---|---|---|---|
 //! | Receive: peer closed | `UnexpectedEof` | `UnexpectedEof` | No error, keeps waiting |
-//! | Receive: peer closed with your data unread | `ConnectionReset` once, then `UnexpectedEof` | Same as stream | No error, keeps waiting |
+//! | Receive: peer closed with your data unread | `ConnectionReset` once, after any data still queued, then `UnexpectedEof` | `ConnectionReset` once, before any messages still queued | No error, keeps waiting |
 //! | Receive: wrong number of descriptors | `InvalidData` | `InvalidData` | `InvalidData` |
 //! | Receive: descriptors truncated | `InvalidData` | `InvalidData` | `InvalidData` |
 //! | Receive: payload longer than the buffer | No error, the rest comes next | `InvalidData` | `InvalidData` |
-//! | Send: peer closed | `BrokenPipe` | `BrokenPipe` | `ConnectionRefused`, then `NotConnected` |
+//! | Send: peer closed | `BrokenPipe`, or `ConnectionReset` if the send was already waiting | `BrokenPipe` | `ConnectionRefused`, then `NotConnected` |
 //! | Send: peer closed with your data unread | `BrokenPipe` | `ConnectionReset` once, then `BrokenPipe` | Same as above |
 //! | Send: descriptors but no bytes | `InvalidInput` | Allowed | Allowed |
 //!
 //! `recv_fds_into` accepts any number of descriptors and closes those beyond `N`.
 //! Where the table says `UnexpectedEof`, it returns no bytes and no descriptors.
 //! On seqpacket, an empty message without descriptors looks the same as a close.
+//!
+//! On seqpacket, keep receiving after `ConnectionReset` until the peer shows as
+//! closed, or you lose messages that were already delivered.
 //!
 //! After `InvalidData` on a stream, drop the connection. Some bytes are gone, so
 //! you no longer know where the next message starts.

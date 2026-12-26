@@ -36,10 +36,9 @@ impl ScmCredentials {
     /// The values this process may always send without privileges.
     ///
     /// Reads the process id and the real user and group ids (`getpid`,
-    /// `getuid`, `getgid`). Note that when the kernel auto-attaches credentials
-    /// under `SO_PASSCRED`, it uses effective ids; in a setuid/setgid process,
-    /// pass effective ids via [`new`](Self::new) if you want the explicit claim
-    /// to match.
+    /// `getuid`, `getgid`). Linux attaches the same real ids by itself under
+    /// `SO_PASSCRED`. In a setuid or setgid process, use [`new`](Self::new) to
+    /// claim the effective ids instead.
     ///
     /// Use this unless you specifically need to claim something else. The
     /// kernel checks the values on send: an unprivileged process may only

@@ -70,7 +70,9 @@ fn error_says_where_to_resume() {
     assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
     let sent = err.bytes_sent();
     assert!(sent > 0 && sent < payload.len());
-    assert_eq!(err.to_string(), format!("send failed after {sent} bytes"));
+    assert!(err
+        .to_string()
+        .starts_with(&format!("send failed after {sent} bytes: ")));
     let source = std::error::Error::source(&err).unwrap();
     let source: &std::io::Error = source.downcast_ref().unwrap();
     assert_eq!(source.raw_os_error(), err.io_error().raw_os_error());
