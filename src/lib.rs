@@ -48,7 +48,7 @@
 //!
 //! # Errors
 //!
-//! This is what Linux does. See [Platform differences](#platform-differences) for
+//! This is what Linux does. See [`platform_differences`] for
 //! the others. Receive rows are for `recv_fds_array` with `N > 0` and a buffer that isn't
 //! empty:
 //!
@@ -80,50 +80,11 @@
 //! A failed receive closes every descriptor the kernel handed over. To inspect a
 //! truncated message instead, use [`cmsg_recvmsg`]. `EINTR` is retried for you.
 //!
-//! # Platform differences
+//! # More
 //!
-//! - **Closed peers.** On FreeBSD, a stream or seqpacket peer that closed with your
-//!   data unread looks like an ordinary close. On a datagram socket, the next send
-//!   or receive returns `ConnectionReset`, and later sends fail with `EDESTADDRREQ`.
-//! - **Failed sends.** On macOS and the BSDs, a send that fails because the peer
-//!   closed can report 0 bytes after delivering some, see [`SendAllError`].
-//! - **Seqpacket on FreeBSD** splits long payloads instead of failing, and a
-//!   non-blocking send can stop short, see [`seqpacket`].
-//! - **Descriptors per receive.** There is room for 253 plus credentials on Linux
-//!   and Android, 254 on macOS, and between 253 and 1000 elsewhere, depending on
-//!   `N`.
-//! - **Open-file limit.** On Linux, reaching your process's limit during a receive
-//!   shows up as truncated descriptors.
-//! - **Unreceived descriptors.** Linux limits how many you can have sent but not yet
-//!   received, based on your open-file limit. Past it, sends fail with
-//!   `ETOOMANYREFS`, which has no [`std::io::ErrorKind`] of its own.
-//! - **Truncation on macOS** can install descriptors that the kernel doesn't
-//!   report, and no library can close those.
-//! - **`SIGPIPE`.** Sends don't raise it on Linux, Android, Apple, BSD, illumos or
-//!   Solaris. On other systems, ignore the signal yourself.
-//!
-//! # Fork race on macOS and Solaris
-//!
-//! These systems, and illumos before 2024, cannot set close-on-exec as part of the receive, so this crate sets it
-//! straight afterwards. A `fork` and `exec` on another thread in between can
-//! inherit the descriptor. If that matters, hold one lock around both.
-//!
-//! # Cost
-//!
-//! A send does not allocate. A receive allocates once if descriptors arrive, and
-//! [`cmsg_recvmsg`] also allocates its message list the first time. Control
-//! storage up to 4 KiB stays on the stack. macOS adds one
-//! `setsockopt` per send. macOS, illumos and Solaris add one `fcntl` per received
-//! descriptor.
-//!
-//! # Going faster
-//!
-//! Nearly all the time is spent in the kernel, so ask it for less: send descriptors
-//! that are ready together in one message, or pass long-lived ones once and refer
-//! to them by id. For large data that is read many times, share a sealed `memfd`
-//! as in the `sealed_snapshot` example. For a constant stream of messages, use a
-//! shared-memory crate such as [`shmem-ipc`](https://docs.rs/shmem-ipc) or
-//! [`iceoryx2`](https://docs.rs/iceoryx2).
+//! - [`platform_differences`]: what changes outside Linux, including a fork race on
+//!   macOS.
+//! - [`performance`]: what a call costs, and how to go faster.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -139,6 +100,14 @@ mod credentials;
 mod ext;
 mod platform;
 pub mod seqpacket;
+
+// Documentation pages, not part of the API.
+#[cfg(doc)]
+#[path = "guide/performance.rs"]
+pub mod performance;
+#[cfg(doc)]
+#[path = "guide/platform_differences.rs"]
+pub mod platform_differences;
 
 pub use ancillary::{AncillaryData, AncillaryError, Messages, ScmRights, SocketAncillary};
 #[cfg(any(target_os = "linux", target_os = "android"))]

@@ -23,14 +23,15 @@ Fewer methods, the same on every socket type. See
 - Security: when a stream peer closes, `cmsg_recvmsg` no longer returns
   credentials. Linux attaches blank ones there, usually claiming uid 0, and code
   that checked the uid before the byte count could mistake any peer for root.
-  Affects 0.5.0 to 0.6.3 on Linux and Android.
+  Affects 0.5.0 to 0.6.3 on Linux and Android. On those versions, ignore
+  credentials from a stream receive that returned 0 bytes.
 - Correct the `ScmCredentials` docs: Linux attaches the sender's real user and
   group ids, not the effective ones.
 - illumos: receives set close-on-exec in the kernel where it is supported, which
   closes the fork race. Compile-checked only.
 - BSD: receives make room for at most 1000 descriptors, however large `N` is.
 - Add examples for framed messages on a stream (`framed`, `framed_tokio`), `seqpacket`, sender
-  `credentials`, and sharing large read-only data (`sealed_snapshot`).
+  `credentials`, resuming a send (`resume_send`), and sharing large read-only data (`sealed_snapshot`).
 - Shorter README, API docs, migration guide and changelog.
 
 ## [0.6.3] - 2026-11-21

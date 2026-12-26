@@ -63,7 +63,8 @@ pub trait AsyncUnixStreamExt: sealed::Sealed {
         data_buf: &mut [u8],
     ) -> io::Result<(usize, [OwnedFd; N])>;
 
-    /// Receive up to `N` descriptors and close any others. Returns
+    /// Receive up to `N` descriptors and close any others without an error, so ask
+    /// for one more than you accept if you need to notice them. Returns
     /// `(bytes_read, fds)`.
     ///
     /// ```no_run
@@ -78,8 +79,7 @@ pub trait AsyncUnixStreamExt: sealed::Sealed {
     /// # Ok(()) }
     /// ```
     ///
-    /// To notice extra descriptors, ask for one more than you accept. A closed peer
-    /// returns no bytes and no descriptors, or first `ConnectionReset` if it left your
+    /// A closed peer returns no bytes and no descriptors, or first `ConnectionReset` if it left your
     /// data unread.
     ///
     /// Drop the connection after `InvalidData`, which means descriptors were truncated.
@@ -157,7 +157,8 @@ pub trait AsyncUnixDatagramExt: sealed::Sealed {
         data_buf: &mut [u8],
     ) -> io::Result<(usize, [OwnedFd; N])>;
 
-    /// Receive up to `N` descriptors and close any others. Returns
+    /// Receive up to `N` descriptors and close any others without an error, so ask
+    /// for one more than you accept if you need to notice them. Returns
     /// `(bytes_read, fds)`.
     ///
     /// ```no_run
@@ -172,8 +173,7 @@ pub trait AsyncUnixDatagramExt: sealed::Sealed {
     /// # Ok(()) }
     /// ```
     ///
-    /// To notice extra descriptors, ask for one more than you accept. A payload
-    /// that does not fit `data_buf` is `InvalidData`.
+    /// A payload that does not fit `data_buf` is `InvalidData`.
     async fn recv_fds_into<const N: usize>(
         &self,
         data_buf: &mut [u8],

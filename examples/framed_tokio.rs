@@ -1,8 +1,9 @@
 //! The `framed` example on Tokio: a client asks for files by name, and the server
 //! replies to each request with one frame, carrying the file if it has it.
 //!
-//! `recv_frame` is not safe to cancel: it can have read half a frame. Run it in
-//! its own task rather than as a branch of `tokio::select!`.
+//! Neither `send_frame` nor `recv_frame` is safe to cancel: either can stop halfway
+//! through a frame. Run them in their own task rather than as a branch of
+//! `tokio::select!`.
 //!
 //! Run with: `cargo run --example framed_tokio --features tokio`
 

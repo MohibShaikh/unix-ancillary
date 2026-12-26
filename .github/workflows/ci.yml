@@ -42,6 +42,8 @@ jobs:
         run: cargo run --quiet --example sealed_snapshot
       - name: Verify framed example
         run: cargo run --quiet --example framed
+      - name: Verify resume example
+        run: cargo run --quiet --example resume_send
       - name: Verify seqpacket example
         run: cargo run --quiet --example seqpacket
       - name: Verify credentials example

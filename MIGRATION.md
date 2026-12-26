@@ -42,12 +42,18 @@ For example:
 // 0.6
 let recv = rx.recv_fds::<1>()?;
 let file = File::from(recv.fds.into_iter().next().unwrap());
-handle(&recv.data, file);
+```
 
+```rust
 // 0.7: an array instead of a `Vec`, and your own buffer
-let mut buf = [0u8; 4096];
-let (n, [fd]) = rx.recv_fds_array(&mut buf)?;
-handle(&buf[..n], File::from(fd));
+use std::{fs::File, os::unix::net::UnixStream};
+use unix_ancillary::UnixStreamExt;
+
+fn receive(rx: &UnixStream) -> std::io::Result<(Vec<u8>, File)> {
+    let mut buf = [0u8; 4096];
+    let (n, [fd]) = rx.recv_fds_array(&mut buf)?;
+    Ok((buf[..n].to_vec(), File::from(fd)))
+}
 ```
 
 `recv_fds` used a 4 KiB buffer on streams and 64 KiB on the others. Pick a size
@@ -66,40 +72,38 @@ docs have a full example.
   and you get `Ok(0)`.
 - On Tokio, make the call inside the socket's `async_io`, as shown below.
 
-A send:
+These replace `send_fds_vectored(parts, &[file])` and
+`recv_fds_vectored::<1>(parts)`:
 
-```rust,ignore
-// 0.6
-tx.send_fds_vectored(&parts, &[&file])?;
+```rust
+use std::io::{ErrorKind, IoSlice, IoSliceMut, Result};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use unix_ancillary::{cmsg_recvmsg, cmsg_sendmsg, AncillaryData, SocketAncillary};
 
-// 0.7
-let mut storage = [0u8; 128];
-let mut ancillary = SocketAncillary::new(&mut storage);
-ancillary.add_fds(&[file.as_fd()])?;
-cmsg_sendmsg(tx.as_fd(), &parts, &ancillary)?;
-```
-
-A receive into a header and a body, for one descriptor:
-
-```rust,ignore
-// 0.6
-let (n, fds) = rx.recv_fds_vectored::<1>(&mut parts)?;
-
-// 0.7
-let mut storage = [0u8; 128];
-let mut ancillary = SocketAncillary::new(&mut storage);
-let result = cmsg_recvmsg(rx.as_fd(), &mut parts, &mut ancillary)?;
-if result.truncated || result.data_truncated {
-    return Err(ErrorKind::InvalidData.into());
+fn send(tx: &UnixStream, parts: &[IoSlice], file: &std::fs::File) -> Result<usize> {
+    let mut storage = [0u8; 128];
+    let mut ancillary = SocketAncillary::new(&mut storage);
+    ancillary.add_fds(&[file.as_fd()])?;
+    cmsg_sendmsg(tx.as_fd(), parts, &ancillary)
 }
-let mut fds = Vec::new();
-for message in ancillary.messages() {
-    if let AncillaryData::ScmRights(rights) = message {
-        fds.extend(rights);
+
+fn receive(rx: &UnixStream, parts: &mut [IoSliceMut]) -> Result<(usize, Vec<OwnedFd>)> {
+    let mut storage = [0u8; 128];
+    let mut ancillary = SocketAncillary::new(&mut storage);
+    let result = cmsg_recvmsg(rx.as_fd(), parts, &mut ancillary)?;
+    if result.truncated || result.data_truncated {
+        return Err(ErrorKind::InvalidData.into());
     }
+    let mut fds = Vec::new();
+    for message in ancillary.messages() {
+        if let AncillaryData::ScmRights(rights) = message {
+            fds.extend(rights);
+        }
+    }
+    fds.truncate(1); // closes any extras
+    Ok((result.bytes_read, fds))
 }
-fds.truncate(1); // closes any extras
-let n = result.bytes_read;
 ```
 
 On Tokio, replace the `cmsg_recvmsg` line and keep the rest:
@@ -107,7 +111,7 @@ On Tokio, replace the `cmsg_recvmsg` line and keep the rest:
 ```rust,ignore
 let result = rx
     .async_io(Interest::READABLE, || {
-        cmsg_recvmsg(rx.as_fd(), &mut parts, &mut ancillary)
+        cmsg_recvmsg(rx.as_fd(), parts, &mut ancillary)
     })
     .await?;
 ```
